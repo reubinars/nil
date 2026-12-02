@@ -30,6 +30,19 @@ fn home() {
     f.harness.snapshot("home");
 }
 
+/// At 1280 px a tile is 227 px wide, an odd side, so each circle's radius rounds
+/// down to a whole pixel.
+#[test]
+fn artists_page() {
+    let mut f = library();
+    f.harness.run();
+    f.harness
+        .get_by_role_and_label(Role::Tab, "Artists")
+        .click();
+    f.harness.run();
+    f.harness.snapshot("artists_page");
+}
+
 #[test]
 fn grid_under_the_bar() {
     let many: Vec<_> = (1..=24)

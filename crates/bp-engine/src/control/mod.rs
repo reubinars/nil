@@ -279,6 +279,8 @@ impl Control {
         // Emit what was reached up to the pause: ticks skip progress while paused.
         catch_up(play, &self.events);
         play.paused = true;
+        // Before the event: whoever acts on Paused must already find no window.
+        self.store_played();
         self.emit(Event::Paused);
     }
 
@@ -450,11 +452,10 @@ impl Control {
         self.emit(Event::Error(EngineError::DecoderFailed(reason)));
     }
 
-    /// Runs after every wake-up: errors, events, stream changes, end of queue.
-    fn update(&mut self) {
-        let Some(play) = &mut self.play else {
-            self.analysis.clear();
-            return;
+    /// Tells the analysis tap where playback is, or that there is no stream.
+    fn store_played(&self) {
+        let Some(play) = &self.play else {
+            return self.analysis.clear();
         };
         match &play.stream {
             // Not started yet counts as paused: nothing is heard.
@@ -465,6 +466,14 @@ impl Control {
             ),
             None => self.analysis.clear(),
         }
+    }
+
+    /// Runs after every wake-up: errors, events, stream changes, end of queue.
+    fn update(&mut self) {
+        self.store_played();
+        let Some(play) = &mut self.play else {
+            return;
+        };
         if let Some(out) = &mut play.stream {
             if let Some(e) = out.stream.take_error() {
                 return self.fail(e.into());

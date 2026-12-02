@@ -2,20 +2,26 @@
 //! drag area that moves the window, and the edges that resize it.
 
 use egui::{
-    Color32, Context, CursorIcon, Id, Order, Pos2, Rect, ResizeDirection, Response, Role, Sense,
-    Stroke, Ui, ViewportCommand, WidgetInfo, vec2,
+    Context, CursorIcon, Id, Order, Pos2, Rect, ResizeDirection, Response, Role, Sense, Stroke, Ui,
+    ViewportCommand, WidgetInfo, vec2,
 };
 
-use crate::theme::{HOVER, TEXT, TEXT_2};
+use crate::theme::{HOVER, TEXT, TEXT_2, WINDOW_CLOSE_HOVER};
 
 /// Width of one window button; the three sit flush in the top-right corner.
 pub const BUTTON_W: f32 = 46.0;
 /// Width of the three buttons together.
 pub const WIDTH: f32 = BUTTON_W * 3.0;
-/// The close button's hover fill, as on Windows.
-const CLOSE_HOVER: Color32 = Color32::from_rgb(0xC4, 0x2B, 0x1C);
 /// Thickness of the resize edges; corners are twice as long.
 const EDGE: f32 = 5.0;
+/// Half the width of a button's glyph, from its centre.
+const GLYPH_HALF: f32 = 5.0;
+/// The width of a glyph's strokes.
+const GLYPH_STROKE: f32 = 1.0;
+/// The corners of the maximize and restore squares.
+const GLYPH_RADIUS: u8 = 1;
+/// How far the restore glyph's back square peeks out, up and right.
+const RESTORE_SHIFT: f32 = 2.0;
 
 #[derive(Clone, Copy)]
 enum Kind {
@@ -86,39 +92,42 @@ fn button(ui: &mut Ui, rect: Rect, kind: Kind) -> Response {
     let hovered = resp.hovered();
     if hovered {
         let fill = if matches!(kind, Kind::Close) {
-            CLOSE_HOVER
+            WINDOW_CLOSE_HOVER
         } else {
             HOVER
         };
         p.rect_filled(rect, 0.0, fill);
     }
-    let stroke = Stroke::new(1.0, if hovered { TEXT } else { TEXT_2 });
+    let stroke = Stroke::new(GLYPH_STROKE, if hovered { TEXT } else { TEXT_2 });
     let c = rect.center();
+    let h = GLYPH_HALF;
     match kind {
         Kind::Minimize => {
-            p.line_segment([c + vec2(-5.0, 0.0), c + vec2(5.0, 0.0)], stroke);
+            p.line_segment([c + vec2(-h, 0.0), c + vec2(h, 0.0)], stroke);
         }
         Kind::Maximize => {
             p.rect_stroke(
-                Rect::from_center_size(c, vec2(10.0, 10.0)),
-                1.0,
+                Rect::from_center_size(c, vec2(2.0 * h, 2.0 * h)),
+                GLYPH_RADIUS,
                 stroke,
                 egui::StrokeKind::Inside,
             );
         }
         Kind::Restore => {
             // A front square with a second one peeking out behind, up and right.
-            let front = Rect::from_min_size(c + vec2(-5.0, -3.0), vec2(8.0, 8.0));
-            p.rect_stroke(front, 1.0, stroke, egui::StrokeKind::Inside);
-            let (l, t, r, b) = (c.x - 3.0, c.y - 5.0, c.x + 5.0, c.y + 3.0);
+            let s = RESTORE_SHIFT;
+            let side = 2.0 * h - s;
+            let front = Rect::from_min_size(c + vec2(-h, -h + s), vec2(side, side));
+            p.rect_stroke(front, GLYPH_RADIUS, stroke, egui::StrokeKind::Inside);
+            let (l, t, r, b) = (c.x - h + s, c.y - h, c.x + h, c.y + h - s);
             p.line_segment([Pos2::new(l, front.top()), Pos2::new(l, t)], stroke);
             p.line_segment([Pos2::new(l, t), Pos2::new(r, t)], stroke);
             p.line_segment([Pos2::new(r, t), Pos2::new(r, b)], stroke);
             p.line_segment([Pos2::new(r, b), Pos2::new(front.right(), b)], stroke);
         }
         Kind::Close => {
-            p.line_segment([c + vec2(-5.0, -5.0), c + vec2(5.0, 5.0)], stroke);
-            p.line_segment([c + vec2(5.0, -5.0), c + vec2(-5.0, 5.0)], stroke);
+            p.line_segment([c + vec2(-h, -h), c + vec2(h, h)], stroke);
+            p.line_segment([c + vec2(h, -h), c + vec2(-h, h)], stroke);
         }
     }
     resp

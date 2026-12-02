@@ -10,7 +10,13 @@ use egui::{
 
 use crate::fmt::duration;
 use crate::state::selection::{Click, ListId, Selection};
-use crate::theme::{DISABLED, HOVER, SELECTED, TEXT, TEXT_2, TEXT_3, semibold};
+use crate::theme::{BORDER_WIDTH, DROP_LINE_WIDTH};
+use crate::theme::{
+    DISABLED, HOVER, LIST_ROW_RADIUS, PILL_OUTLINE, PILL_SIZE, PILL_SPACING, PILLS_GAP, SELECTED,
+    TEXT, TEXT_2, TEXT_3, TEXT_ON_PRIMARY, TRACK_ROW_ARTIST_SIZE, TRACK_ROW_MONO_SIZE,
+    TRACK_ROW_TITLE_SIZE, semibold,
+};
+use crate::theme::{PILL_PADDING, ROW_COLUMN_GAP, ROW_INSET, TRACK_ROW_NUMBER_GAP};
 use crate::views::bar;
 use crate::views::context_menu::{self, MenuSpec, RowAction};
 use crate::views::truncated;
@@ -18,11 +24,11 @@ use crate::views::truncated;
 const ROW_HEIGHT: f32 = 40.0;
 const NUMBER_W: f32 = 44.0;
 const DURATION_W: f32 = 60.0;
+/// The title's share of the width the title and artist split.
+const TITLE_SHARE: f32 = 0.6;
 const PILL_HEIGHT: f32 = 36.0;
 /// How far the list scrolls per frame while a drag holds the pointer near its edge.
 const DRAG_SCROLL: f32 = 8.0;
-/// Text on a white pill.
-pub(crate) const ON_WHITE: Color32 = Color32::from_rgb(0x11, 0x11, 0x11);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrackRow {
@@ -105,7 +111,7 @@ pub fn drop_indices(
 pub fn action_pills(ui: &mut Ui) -> Option<TrackListAction> {
     let mut action = None;
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
+        ui.spacing_mut().item_spacing.x = PILL_SPACING;
         if pill(ui, "Play all", "Play all", true).clicked() {
             action = Some(TrackListAction::PlayAll);
         }
@@ -134,7 +140,7 @@ pub fn show(
     ui.push_id(id_salt, |ui| {
         if buttons {
             action = action_pills(ui);
-            ui.add_space(16.0);
+            ui.add_space(PILLS_GAP);
         }
         ui.spacing_mut().item_spacing.y = 0.0;
         let can_drag = select.as_ref().is_some_and(|s| s.drag);
@@ -303,7 +309,7 @@ fn drag_frame(
     if held {
         let y = list_rect.top() + gap as f32 * row_h;
         ui.painter()
-            .hline(list_rect.x_range(), y, Stroke::new(2.0, TEXT));
+            .hline(list_rect.x_range(), y, Stroke::new(DROP_LINE_WIDTH, TEXT));
     }
     Some(gap)
 }
@@ -319,15 +325,15 @@ pub(crate) fn white_fill(hovered: bool) -> Color32 {
 
 /// A round-ended button; `primary` is the white one. `label` is its accessible name.
 pub(crate) fn pill(ui: &mut Ui, text: &str, label: &str, primary: bool) -> Response {
-    let fg = if primary { ON_WHITE } else { TEXT };
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.to_owned(), FontId::new(14.0, semibold()), fg);
-    let width = galley.size().x + 40.0;
+    let fg = if primary { TEXT_ON_PRIMARY } else { TEXT };
+    let galley =
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), FontId::new(PILL_SIZE, semibold()), fg);
+    let width = galley.size().x + 2.0 * PILL_PADDING;
     let (rect, resp) = ui.allocate_exact_size(vec2(width, PILL_HEIGHT), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
     let p = ui.painter();
-    let round = CornerRadius::same((PILL_HEIGHT / 2.0) as u8);
+    let round = PILL_HEIGHT / 2.0;
     if primary {
         p.rect_filled(rect, round, white_fill(resp.hovered()));
     } else {
@@ -337,12 +343,15 @@ pub(crate) fn pill(ui: &mut Ui, text: &str, label: &str, primary: bool) -> Respo
         p.rect_stroke(
             rect,
             round,
-            Stroke::new(1.0, Color32::from_white_alpha(80)),
+            Stroke::new(BORDER_WIDTH, PILL_OUTLINE),
             StrokeKind::Inside,
         );
     }
     p.galley(
-        Pos2::new(rect.left() + 20.0, rect.center().y - galley.size().y / 2.0),
+        Pos2::new(
+            rect.left() + PILL_PADDING,
+            rect.center().y - galley.size().y / 2.0,
+        ),
         galley,
         fg,
     );
@@ -377,19 +386,19 @@ fn track_row(
     let now = !t.missing && playing == Some(t.path.as_path());
     let p = ui.painter();
     if selected {
-        p.rect_filled(rect, CornerRadius::same(4), SELECTED);
+        p.rect_filled(rect, CornerRadius::same(LIST_ROW_RADIUS), SELECTED);
     } else if !t.missing && (resp.hovered() || now) {
-        p.rect_filled(rect, CornerRadius::same(4), HOVER);
+        p.rect_filled(rect, CornerRadius::same(LIST_ROW_RADIUS), HOVER);
     }
     let cy = rect.center().y;
-    let mono = FontId::monospace(12.0);
+    let mono = FontId::monospace(TRACK_ROW_MONO_SIZE);
     let number = if now {
         "▶".to_owned()
     } else {
         (index + 1).to_string()
     };
     p.text(
-        Pos2::new(rect.left() + NUMBER_W - 6.0, cy),
+        Pos2::new(rect.left() + NUMBER_W - TRACK_ROW_NUMBER_GAP, cy),
         Align2::RIGHT_CENTER,
         number,
         mono.clone(),
@@ -400,27 +409,27 @@ fn track_row(
     } else {
         (TEXT, TEXT_2)
     };
-    let x = rect.left() + NUMBER_W + 6.0;
-    let dur_right = rect.right() - 12.0;
-    let inner = (dur_right - DURATION_W - x - 24.0).max(0.0);
-    let title_w = inner * 0.6;
+    let x = rect.left() + NUMBER_W + TRACK_ROW_NUMBER_GAP;
+    let dur_right = rect.right() - ROW_INSET;
+    let inner = (dur_right - DURATION_W - x - 2.0 * ROW_COLUMN_GAP).max(0.0);
+    let title_w = inner * TITLE_SHARE;
     let font = if now {
-        FontId::new(14.0, semibold())
+        FontId::new(TRACK_ROW_TITLE_SIZE, semibold())
     } else {
-        FontId::proportional(14.0)
+        FontId::proportional(TRACK_ROW_TITLE_SIZE)
     };
     let title = truncated(ui, &t.title, font, title_color, title_w);
     let artist = truncated(
         ui,
         &t.artist,
-        FontId::proportional(13.0),
+        FontId::proportional(TRACK_ROW_ARTIST_SIZE),
         artist_color,
         inner - title_w,
     );
     let p = ui.painter();
     p.galley(Pos2::new(x, cy - title.size().y / 2.0), title, title_color);
     p.galley(
-        Pos2::new(x + title_w + 12.0, cy - artist.size().y / 2.0),
+        Pos2::new(x + title_w + ROW_COLUMN_GAP, cy - artist.size().y / 2.0),
         artist,
         artist_color,
     );

@@ -5,15 +5,23 @@ use std::path::PathBuf;
 
 use egui::{
     Align2, CornerRadius, Event, FontId, Key, Popup, Pos2, Rect, Response, Role, Sense,
-    SetOpenCommand, Stroke, Ui, WidgetInfo, vec2,
+    SetOpenCommand, Stroke, Ui, Vec2, WidgetInfo, vec2,
 };
 
 use crate::backend::AlbumId;
 use crate::state::selection::{Click, ListId, Selection};
-use crate::theme::{BORDER, HOVER, TEXT, TEXT_2, TEXT_3};
+use crate::theme::RULE_WIDTH;
+use crate::theme::{
+    BORDER, CONTEXT_MENU_ITEM_SIZE, HOVER, MENU_ROW_RADIUS, MENU_ROW_SPACING, TEXT, TEXT_2, TEXT_3,
+};
+use crate::theme::{MENU_ROW_PADDING, MENU_SEPARATOR_HEIGHT, MENU_SEPARATOR_INSET};
 use crate::views::device_list::{ROW_HEIGHT, WIDTH};
 
 const NO_DEVICE: &str = "No output device. Turn on or connect your DAC.";
+/// The box a submenu's arrow is drawn in, and its centre's distance from the row's
+/// right edge.
+const ARROW_SIDE: f32 = 14.0;
+const ARROW_INSET: f32 = 16.0;
 
 /// What a menu choice acts on.
 pub enum MenuTarget {
@@ -171,7 +179,7 @@ pub fn submenu_items(spec: &MenuSpec) -> Vec<Item> {
 pub fn show(ui: &mut Ui, spec: &MenuSpec) -> Option<MenuAction> {
     let mut chosen = None;
     ui.set_width(WIDTH);
-    ui.spacing_mut().item_spacing.y = 2.0;
+    ui.spacing_mut().item_spacing.y = MENU_ROW_SPACING;
     for item in items(spec) {
         match item.action.clone() {
             Some(action) => {
@@ -183,7 +191,7 @@ pub fn show(ui: &mut Ui, spec: &MenuSpec) -> Option<MenuAction> {
                 let row = item_row(ui, &item, true);
                 let sub = egui::containers::menu::SubMenu::new().show(ui, &row, |ui| {
                     ui.set_width(WIDTH);
-                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.spacing_mut().item_spacing.y = MENU_ROW_SPACING;
                     let mut picked = None;
                     for (i, sub) in submenu_items(spec).into_iter().enumerate() {
                         if item_row(ui, &sub, false).clicked() {
@@ -206,11 +214,11 @@ pub fn show(ui: &mut Ui, spec: &MenuSpec) -> Option<MenuAction> {
 }
 
 fn separator(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(vec2(WIDTH, 9.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(WIDTH, MENU_SEPARATOR_HEIGHT), Sense::hover());
     ui.painter().hline(
-        rect.x_range().shrink(4.0),
+        rect.x_range().shrink(MENU_SEPARATOR_INSET),
         rect.center().y,
-        Stroke::new(1.0, BORDER),
+        Stroke::new(RULE_WIDTH, BORDER),
     );
 }
 
@@ -224,7 +232,8 @@ fn item_row(ui: &mut Ui, item: &Item, arrow: bool) -> Response {
     let enabled = item.enabled;
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, &item.label));
     if item.enabled && resp.hovered() {
-        ui.painter().rect_filled(rect, CornerRadius::same(5), HOVER);
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(MENU_ROW_RADIUS), HOVER);
     }
     let color = if !item.enabled {
         TEXT_3
@@ -234,17 +243,17 @@ fn item_row(ui: &mut Ui, item: &Item, arrow: bool) -> Response {
         TEXT_2
     };
     ui.painter().text(
-        Pos2::new(rect.left() + 10.0, rect.center().y),
+        Pos2::new(rect.left() + MENU_ROW_PADDING, rect.center().y),
         Align2::LEFT_CENTER,
         &item.label,
-        FontId::proportional(14.0),
+        FontId::proportional(CONTEXT_MENU_ITEM_SIZE),
         color,
     );
     if arrow {
         // The bundled font has no ▸, so draw the triangle.
         let at = Rect::from_center_size(
-            Pos2::new(rect.right() - 16.0, rect.center().y),
-            vec2(14.0, 14.0),
+            Pos2::new(rect.right() - ARROW_INSET, rect.center().y),
+            Vec2::splat(ARROW_SIDE),
         );
         ui.painter()
             .add(egui::containers::menu::SubMenuButton::arrow_shape(

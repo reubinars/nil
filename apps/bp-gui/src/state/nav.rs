@@ -21,6 +21,13 @@ pub enum Page {
     Plugin(String),
 }
 
+impl Page {
+    /// Home, Albums or an artist: the pages that show a grid of albums.
+    pub fn is_album_grid(&self) -> bool {
+        matches!(self, Page::Home | Page::Albums | Page::Artist(_))
+    }
+}
+
 /// The top bar's tabs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Tab {

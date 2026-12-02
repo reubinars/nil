@@ -1,4 +1,4 @@
-//! The device capability table shown in the device popover.
+//! The device capability table shown in the device list.
 
 use bp_core::{PROBE_ENCODINGS, PROBE_RATES, SampleEncoding, SourceFormat, SourceKind};
 use bp_engine::negotiate::max_dop_multiple;

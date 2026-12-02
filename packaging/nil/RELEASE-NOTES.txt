@@ -1,6 +1,20 @@
 nil release notes
 =================
 
+0.4.0
+-----
+
+Windows media controls
+- nil joins Windows' media session, so the media keys, the volume flyout and
+  anything else that follows the current player (such as a dynamic island)
+  show nil's track, cover and position, and their play, pause, skip and seek
+  control nil.
+- When playback stops or the queue ends, nil's entry goes away, so another
+  player can take over.
+
+Fixes
+- The spectrum stops as soon as playback is paused.
+
 0.3.1
 -----
 

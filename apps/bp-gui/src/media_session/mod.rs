@@ -68,13 +68,8 @@ pub enum Button {
     Seek(Duration),
 }
 
-/// The queue entry that is playing or paused; none after a fatal error.
-fn active(np: &NowPlaying) -> Option<usize> {
-    np.index.filter(|_| np.fatal.is_none())
-}
-
 pub fn status(np: &NowPlaying) -> Status {
-    match (active(np), np.paused) {
+    match (np.active_index(), np.paused) {
         (None, _) => Status::Stopped,
         (Some(_), true) => Status::Paused,
         (Some(_), false) => Status::Playing,
@@ -83,7 +78,7 @@ pub fn status(np: &NowPlaying) -> Status {
 
 /// The current track's position and length; `None` when stopped.
 pub fn timeline(np: &NowPlaying) -> Option<Timeline> {
-    let item = np.queue.get(active(np)?)?;
+    let item = np.queue().get(np.active_index()?)?;
     let duration = np.duration.unwrap_or(item.duration);
     Some(Timeline {
         position: np.position.min(duration),
@@ -221,8 +216,11 @@ mod tests {
     /// Two tracks queued, the first at `position`.
     fn np(paused: bool, position: u64) -> NowPlaying {
         let mut np = NowPlaying::default();
-        np.queue = vec![item("a"), item("b")];
-        np.index = Some(0);
+        np.prepare_command(PlayerCommand::Play {
+            items: vec![item("a"), item("b")],
+            start: 0,
+        });
+        np.duration = None;
         np.position = secs(position);
         np.paused = paused;
         np

@@ -3,13 +3,40 @@
 //! the window.
 
 use egui::{
-    Align, Color32, CornerRadius, FontId, Layout, Pos2, Response, Role, Sense, Stroke, Ui,
+    Align, Color32, CornerRadius, FontId, Layout, Pos2, Response, Role, Sense, Stroke, Ui, Vec2,
     WidgetInfo, vec2,
 };
 
 use crate::state::nav::Tab;
-use crate::theme::{DISABLED, RAISED, TEXT, TEXT_2, TEXT_3, semibold};
+use crate::theme::{DISABLED, RAISED, TAB_SIZE, TEXT, TEXT_2, TEXT_3, semibold};
+use crate::theme::{
+    SEARCH_FIELD_MARGIN, TOP_BAR_ARROW_SPACING, TOP_BAR_CONTROLS_GAP, TOP_BAR_GROUP_GAP,
+    TOP_BAR_TAB_SPACING, TOP_BAR_TOOL_SPACING,
+};
 use crate::views::{window_controls, wordmark};
+
+/// The search icon's box, its lens and where the lens sits from the box's centre, and
+/// the handle's two ends from the lens's centre.
+const SEARCH_ICON_SIDE: f32 = 16.0;
+const SEARCH_LENS_RADIUS: f32 = 5.0;
+const SEARCH_LENS_OFFSET: Vec2 = vec2(-1.5, -1.5);
+const SEARCH_HANDLE: [Vec2; 2] = [vec2(3.6, 3.6), vec2(7.0, 7.0)];
+const SEARCH_ICON_STROKE: f32 = 1.6;
+/// Half a Back or Forward arrow's width and height, from the button's centre.
+const ARROW_HALF_W: f32 = 3.0;
+const ARROW_HALF_H: f32 = 6.0;
+const ARROW_STROKE: f32 = 2.0;
+/// The active tab's underline.
+const TAB_UNDERLINE: f32 = 2.0;
+/// The Settings button, a circle while Settings is open, and the gear's hub.
+const GEAR_BUTTON: f32 = 34.0;
+const GEAR_HUB_RADIUS: f32 = 2.8;
+const GEAR_STROKE: f32 = 1.5;
+/// A gear tooth's angle is cut into this many units.
+const GEAR_TOOTH_UNITS: f32 = 4.0;
+/// The gear's outline around one tooth: each point's angle in units from the tooth's
+/// middle, and its radius.
+const GEAR_TOOTH: [(f32, f32); 4] = [(-1.6, 6.6), (-0.8, 9.0), (0.8, 9.0), (1.6, 6.6)];
 
 const ROUND: f32 = 32.0;
 const SEARCH_WIDTH: f32 = 300.0;
@@ -23,13 +50,17 @@ pub struct TopBarData {
     pub can_back: bool,
     pub can_forward: bool,
     pub settings_open: bool,
+    /// The search page's query; empty on another page. The field shows it unless the
+    /// user is typing in it.
+    pub query: String,
 }
 
 pub enum TopBarAction {
     Back,
     Forward,
     Tab(Tab),
-    QueryChanged,
+    /// The search field's text changed to this.
+    QueryChanged(String),
     Settings,
 }
 
@@ -42,18 +73,18 @@ pub fn show(ui: &mut Ui, data: &TopBarData, query: &mut String) -> Option<TopBar
     let mut action = None;
     window_controls::drag_area(ui, ui.max_rect());
     ui.horizontal_centered(|ui| {
-        ui.add_space(24.0);
+        ui.add_space(TOP_BAR_GROUP_GAP);
         wordmark::show(ui, WORDMARK_HEIGHT);
-        ui.add_space(24.0);
-        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.add_space(TOP_BAR_GROUP_GAP);
+        ui.spacing_mut().item_spacing.x = TOP_BAR_ARROW_SPACING;
         if arrow_button(ui, "Back", false, data.can_back).clicked() {
             action = Some(TopBarAction::Back);
         }
         if arrow_button(ui, "Forward", true, data.can_forward).clicked() {
             action = Some(TopBarAction::Forward);
         }
-        ui.add_space(24.0);
-        ui.spacing_mut().item_spacing.x = 24.0;
+        ui.add_space(TOP_BAR_GROUP_GAP);
+        ui.spacing_mut().item_spacing.x = TOP_BAR_TAB_SPACING;
         for (tab, label) in [
             (Tab::Home, "Home"),
             (Tab::Albums, "Albums"),
@@ -76,13 +107,13 @@ pub fn show(ui: &mut Ui, data: &TopBarData, query: &mut String) -> Option<TopBar
             let (rect, _) =
                 ui.allocate_exact_size(vec2(window_controls::WIDTH, height), Sense::hover());
             window_controls::buttons(ui, rect);
-            ui.add_space(16.0);
-            ui.spacing_mut().item_spacing.x = 12.0;
+            ui.add_space(TOP_BAR_CONTROLS_GAP);
+            ui.spacing_mut().item_spacing.x = TOP_BAR_TOOL_SPACING;
             if gear_button(ui, data.settings_open).clicked() {
                 action = Some(TopBarAction::Settings);
             }
             if search_field(ui, query).changed() {
-                action = Some(TopBarAction::QueryChanged);
+                action = Some(TopBarAction::QueryChanged(query.clone()));
             }
         });
     });
@@ -108,17 +139,18 @@ fn arrow_button(ui: &mut Ui, label: &str, right: bool, enabled: bool) -> Respons
         };
         let c = rect.center();
         let d = if right { 1.0 } else { -1.0 };
-        let stroke = Stroke::new(2.0, color);
-        let tip = Pos2::new(c.x + 3.0 * d, c.y);
-        p.line_segment([Pos2::new(c.x - 3.0 * d, c.y - 6.0), tip], stroke);
-        p.line_segment([tip, Pos2::new(c.x - 3.0 * d, c.y + 6.0)], stroke);
+        let stroke = Stroke::new(ARROW_STROKE, color);
+        let tip = Pos2::new(c.x + ARROW_HALF_W * d, c.y);
+        let tail = c.x - ARROW_HALF_W * d;
+        p.line_segment([Pos2::new(tail, c.y - ARROW_HALF_H), tip], stroke);
+        p.line_segment([tip, Pos2::new(tail, c.y + ARROW_HALF_H)], stroke);
     }
     resp
 }
 
 /// A text tab; the active one is bright with a white underline.
 fn tab_button(ui: &mut Ui, label: &str, active: bool) -> Response {
-    let font = FontId::new(14.0, semibold());
+    let font = FontId::new(TAB_SIZE, semibold());
     let color = if active { TEXT } else { TEXT_2 };
     let galley = ui
         .painter()
@@ -137,7 +169,7 @@ fn tab_button(ui: &mut Ui, label: &str, active: bool) -> Response {
         p.galley(pos, galley, color);
         if active {
             let line = egui::Rect::from_min_max(
-                Pos2::new(rect.left(), rect.bottom() - 2.0),
+                Pos2::new(rect.left(), rect.bottom() - TAB_UNDERLINE),
                 rect.right_bottom(),
             );
             p.rect_filled(line, CornerRadius::ZERO, TEXT);
@@ -149,11 +181,11 @@ fn tab_button(ui: &mut Ui, label: &str, active: bool) -> Response {
 fn search_field(ui: &mut Ui, query: &mut String) -> Response {
     let frame = egui::Frame::new()
         .fill(RAISED)
-        .corner_radius(CornerRadius::same((SEARCH_HEIGHT / 2.0) as u8))
-        .inner_margin(egui::Margin::symmetric(12, 0));
+        .corner_radius(SEARCH_HEIGHT / 2.0)
+        .inner_margin(SEARCH_FIELD_MARGIN);
     frame
         .show(ui, |ui| {
-            ui.set_width(SEARCH_WIDTH - 24.0);
+            ui.set_width(SEARCH_WIDTH - SEARCH_FIELD_MARGIN.sum().x);
             ui.set_height(SEARCH_HEIGHT);
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 search_icon(ui);
@@ -173,22 +205,22 @@ fn search_field(ui: &mut Ui, query: &mut String) -> Response {
 }
 
 fn search_icon(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(SEARCH_ICON_SIDE), Sense::hover());
     let p = ui.painter();
-    let stroke = Stroke::new(1.6, TEXT_3);
-    let c = rect.center() + vec2(-1.5, -1.5);
-    p.circle_stroke(c, 5.0, stroke);
-    p.line_segment([c + vec2(3.6, 3.6), c + vec2(7.0, 7.0)], stroke);
+    let stroke = Stroke::new(SEARCH_ICON_STROKE, TEXT_3);
+    let c = rect.center() + SEARCH_LENS_OFFSET;
+    p.circle_stroke(c, SEARCH_LENS_RADIUS, stroke);
+    p.line_segment([c + SEARCH_HANDLE[0], c + SEARCH_HANDLE[1]], stroke);
 }
 
 /// A painted gear; highlighted while Settings is open.
 fn gear_button(ui: &mut Ui, open: bool) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(GEAR_BUTTON, GEAR_BUTTON), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Settings"));
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
         if open {
-            p.circle_filled(rect.center(), 17.0, RAISED);
+            p.circle_filled(rect.center(), GEAR_BUTTON / 2.0, RAISED);
         }
         let color = if open || resp.hovered() { TEXT } else { TEXT_2 };
         let c = rect.center();
@@ -197,18 +229,16 @@ fn gear_button(ui: &mut Ui, open: bool) -> Response {
         let mut pts = Vec::with_capacity(teeth * 4);
         for i in 0..teeth {
             let a = i as f32 * std::f32::consts::TAU / teeth as f32;
-            let half = std::f32::consts::TAU / teeth as f32 / 4.0;
-            for (da, r) in [
-                (-half * 1.6, 6.6),
-                (-half * 0.8, 9.0),
-                (half * 0.8, 9.0),
-                (half * 1.6, 6.6),
-            ] {
-                pts.push(c + egui::Vec2::angled(a + da) * r);
+            let unit = std::f32::consts::TAU / teeth as f32 / GEAR_TOOTH_UNITS;
+            for (units, r) in GEAR_TOOTH {
+                pts.push(c + egui::Vec2::angled(a + unit * units) * r);
             }
         }
-        p.add(egui::Shape::closed_line(pts, Stroke::new(1.5, color)));
-        p.circle_stroke(c, 2.8, Stroke::new(1.5, color));
+        p.add(egui::Shape::closed_line(
+            pts,
+            Stroke::new(GEAR_STROKE, color),
+        ));
+        p.circle_stroke(c, GEAR_HUB_RADIUS, Stroke::new(GEAR_STROKE, color));
     }
     resp
 }

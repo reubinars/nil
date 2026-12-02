@@ -538,7 +538,7 @@ dependencies = [
 
 [[package]]
 name = "bp-cli"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "bp-core",
  "bp-decode",
@@ -553,7 +553,7 @@ dependencies = [
 
 [[package]]
 name = "bp-core"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -561,7 +561,7 @@ dependencies = [
 
 [[package]]
 name = "bp-decode"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "bp-core",
  "bp-decode",
@@ -572,7 +572,7 @@ dependencies = [
 
 [[package]]
 name = "bp-engine"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "bp-core",
  "bp-decode",
@@ -589,7 +589,7 @@ dependencies = [
 
 [[package]]
 name = "bp-gui"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "bp-core",
  "bp-decode",
@@ -605,6 +605,7 @@ dependencies = [
  "lofty",
  "natord",
  "notify",
+ "proc-macro2",
  "raw-window-handle",
  "realfft",
  "rfd",
@@ -619,7 +620,7 @@ dependencies = [
 
 [[package]]
 name = "bp-output"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "bp-core",
  "rtrb",

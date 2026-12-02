@@ -2,39 +2,80 @@
 //! empty state shown before any music folder is set.
 
 use egui::{
-    Color32, CornerRadius, FontId, Popup, Pos2, Rect, Role, Sense, Stroke, StrokeKind, Ui,
-    WidgetInfo, vec2,
+    CornerRadius, FontId, Popup, Pos2, Rect, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, vec2,
 };
 
 use crate::art::{ArtKind, ArtLoader};
 use crate::backend::{Album, AlbumId};
 use crate::fmt::format_tag;
-use crate::theme::{TEXT, TEXT_2, semibold};
+use crate::theme::BORDER_WIDTH;
+use crate::theme::{ALBUM_CAPTION_GAP, ALBUM_CAPTION_LINE_GAP, ALBUM_TAG_GAP, ALBUM_TAG_PADDING};
+use crate::theme::{
+    ALBUM_TAG_OUTLINE, ALBUM_TAG_SIZE, ALBUM_TILE_ARTIST_SIZE, ALBUM_TILE_HOVER,
+    ALBUM_TILE_TITLE_SIZE, ART_RADIUS, EMPTY_LIBRARY_BUTTON_SIZE, EMPTY_LIBRARY_TITLE_SIZE,
+    HEADING_GAP, TAG_RADIUS, TEXT, TEXT_2, TEXT_ON_PRIMARY, semibold,
+};
+use crate::theme::{ALBUM_TILE_GAP, ALBUM_TILE_ROW_GAP, EMPTY_LIBRARY_BUTTON_GAP};
 use crate::views::context_menu::{self, MenuAction, MenuPlace, MenuSpec};
-use crate::views::{paint_art_rounded, shadow, text_at, truncated};
+use crate::views::{count, heading, paint_art_rounded, shadow, text_at, truncated};
 
-/// Space between tiles across.
-pub const GAP: f32 = 20.0;
-/// Space between rows.
-const ROW_GAP: f32 = 24.0;
 /// Title and artist lines under the art.
 const CAPTION: f32 = 44.0;
 /// Smallest tile side; tiles grow from it to fill the row.
 pub const TILE_TARGET: f32 = 190.0;
-const RADIUS: f32 = 6.0;
-const TAG_OUTLINE: Color32 = Color32::from_rgb(0x3A, 0x3A, 0x3A);
+/// The empty page's text sits this far above the middle.
+const EMPTY_LIFT: f32 = 60.0;
+/// The size of the empty page's "Add music folder" button.
+const ADD_FOLDER_WIDTH: f32 = 180.0;
+const ADD_FOLDER_HEIGHT: f32 = 44.0;
+/// The format tag's outline sits this far below the caption's top.
+const TAG_TOP: f32 = 1.0;
+/// The format tag's text, below the caption's top.
+const TAG_TEXT_TOP: f32 = TAG_TOP + ALBUM_TAG_PADDING.y;
 
 /// Tiles per row for an available width.
 pub fn columns(width: f32, tile: f32) -> usize {
-    ((width / (tile + GAP)).floor() as usize).max(1)
+    ((width / (tile + ALBUM_TILE_GAP)).floor() as usize).max(1)
 }
 
 /// Columns and tile side for `width`: as many `TILE_TARGET` tiles as fit, widened so the
 /// row spans the whole width.
 pub fn layout(width: f32) -> (usize, f32) {
-    let cols = columns(width + GAP, TILE_TARGET);
-    let tile = ((width - GAP * (cols - 1) as f32) / cols as f32).floor();
+    let cols = columns(width + ALBUM_TILE_GAP, TILE_TARGET);
+    let tile = ((width - ALBUM_TILE_GAP * (cols - 1) as f32) / cols as f32).floor();
     (cols, tile.max(1.0))
+}
+
+/// What a grid page of albums (Home, Albums or an artist) draws.
+pub struct AlbumGridData<'a> {
+    pub title: String,
+    /// Whether the heading shows the album count; Home's does not.
+    pub show_count: bool,
+    pub albums: &'a [Album],
+    /// Playlist names for the tile menu's "Add to playlist".
+    pub playlists: &'a [String],
+    /// An output device is selected and present.
+    pub device_ready: bool,
+}
+
+/// A grid page of albums: its heading and the grid, scrolled to `restore` if given.
+/// Returns what a tile reported and the scroll offset.
+pub fn grid_page(
+    ui: &mut Ui,
+    data: &AlbumGridData,
+    art: &mut ArtLoader,
+    restore: Option<f32>,
+) -> (Option<TileAction>, f32) {
+    let sub = data
+        .show_count
+        .then(|| count(data.albums.len(), "album", "albums"));
+    heading(ui, &data.title, sub.as_deref());
+    ui.add_space(HEADING_GAP);
+    let menu = TileMenu {
+        playlists: data.playlists,
+        device_ready: data.device_ready,
+    };
+    show(ui, data.albums, art, restore, menu)
 }
 
 /// What an album tile reports.
@@ -68,7 +109,7 @@ pub(crate) fn grid<T>(
     let rows = count.div_ceil(cols);
     // One empty row at the end lets the last real row scroll clear of the floating bar.
     let total_rows = if count == 0 { 0 } else { rows + 1 };
-    ui.spacing_mut().item_spacing = vec2(GAP, ROW_GAP);
+    ui.spacing_mut().item_spacing = vec2(ALBUM_TILE_GAP, ALBUM_TILE_ROW_GAP);
     let mut area = egui::ScrollArea::vertical()
         .id_salt(id)
         .auto_shrink([false, false]);
@@ -133,13 +174,13 @@ pub(crate) fn tile_widget(
     let state = art.texture(ui.ctx(), album.id, ArtKind::Thumb);
     {
         let p = ui.painter();
-        shadow(p, art_rect, RADIUS);
-        paint_art_rounded(p, art_rect, &state, &album.title, RADIUS);
+        shadow(p, art_rect, ART_RADIUS);
+        paint_art_rounded(p, art_rect, &state, &album.title, ART_RADIUS);
         if resp.hovered() {
             p.rect_stroke(
                 art_rect,
-                CornerRadius::same(RADIUS as u8),
-                Stroke::new(1.0, Color32::WHITE),
+                CornerRadius::same(ART_RADIUS),
+                Stroke::new(BORDER_WIDTH, ALBUM_TILE_HOVER),
                 StrokeKind::Inside,
             );
         }
@@ -147,39 +188,46 @@ pub(crate) fn tile_widget(
     // The format tag sits at the caption's right; title and artist fill the rest.
     let tag = ui.painter().layout_no_wrap(
         format_tag(&album.format_summary),
-        FontId::monospace(10.0),
+        FontId::monospace(ALBUM_TAG_SIZE),
         TEXT_2,
     );
-    let tag_w = tag.size().x + 8.0;
-    let y = art_rect.bottom() + 8.0;
-    let tag_pos = Pos2::new(rect.right() - tag_w + 4.0, y + 2.0);
-    let outline = Rect::from_min_size(tag_pos - vec2(4.0, 1.0), vec2(tag_w, tag.size().y + 2.0));
+    let tag_w = tag.size().x + 2.0 * ALBUM_TAG_PADDING.x;
+    let y = art_rect.bottom() + ALBUM_CAPTION_GAP;
+    let tag_pos = Pos2::new(rect.right() - tag_w + ALBUM_TAG_PADDING.x, y + TAG_TEXT_TOP);
+    let outline = Rect::from_min_size(
+        tag_pos - ALBUM_TAG_PADDING,
+        vec2(tag_w, tag.size().y + 2.0 * ALBUM_TAG_PADDING.y),
+    );
     ui.painter().rect_stroke(
         outline,
-        CornerRadius::same(3),
-        Stroke::new(1.0, TAG_OUTLINE),
+        CornerRadius::same(TAG_RADIUS),
+        Stroke::new(BORDER_WIDTH, ALBUM_TAG_OUTLINE),
         StrokeKind::Inside,
     );
     text_at(ui, tag_pos, tag);
-    let text_w = (tile - tag_w - 8.0).max(0.0);
+    let text_w = (tile - tag_w - ALBUM_TAG_GAP).max(0.0);
     let title = truncated(
         ui,
         &album.title,
-        FontId::new(13.0, semibold()),
+        FontId::new(ALBUM_TILE_TITLE_SIZE, semibold()),
         TEXT,
         text_w,
     );
     let artist = truncated(
         ui,
         &album.artist,
-        FontId::proportional(12.0),
+        FontId::proportional(ALBUM_TILE_ARTIST_SIZE),
         TEXT_2,
         text_w,
     );
     let title_h = title.size().y;
     let p = ui.painter();
     p.galley(Pos2::new(rect.left(), y), title, TEXT);
-    p.galley(Pos2::new(rect.left(), y + title_h + 2.0), artist, TEXT_2);
+    p.galley(
+        Pos2::new(rect.left(), y + title_h + ALBUM_CAPTION_LINE_GAP),
+        artist,
+        TEXT_2,
+    );
     reported
 }
 
@@ -188,23 +236,23 @@ pub(crate) fn tile_widget(
 pub fn empty(ui: &mut Ui) -> bool {
     let mut clicked = false;
     ui.vertical_centered(|ui| {
-        ui.add_space((ui.available_height() / 2.0 - 60.0).max(0.0));
+        ui.add_space((ui.available_height() / 2.0 - EMPTY_LIFT).max(0.0));
         ui.label(
             egui::RichText::new("No music folders yet")
-                .size(18.0)
+                .size(EMPTY_LIBRARY_TITLE_SIZE)
                 .family(semibold())
                 .color(TEXT),
         );
-        ui.add_space(16.0);
+        ui.add_space(EMPTY_LIBRARY_BUTTON_GAP);
         let button = egui::Button::new(
             egui::RichText::new("Add music folder")
-                .size(14.0)
+                .size(EMPTY_LIBRARY_BUTTON_SIZE)
                 .family(semibold())
-                .color(Color32::from_rgb(0x11, 0x11, 0x11)),
+                .color(TEXT_ON_PRIMARY),
         )
         .fill(TEXT)
-        .corner_radius(CornerRadius::same(22))
-        .min_size(vec2(180.0, 44.0));
+        .corner_radius(ADD_FOLDER_HEIGHT / 2.0)
+        .min_size(vec2(ADD_FOLDER_WIDTH, ADD_FOLDER_HEIGHT));
         clicked = ui.add(button).clicked();
     });
     clicked
@@ -217,7 +265,7 @@ mod tests {
     fn tile_layout_fills_the_row() {
         for width in [150.0, 500.0, 1000.0, 1050.0, 1063.0] {
             let (cols, tile) = layout(width);
-            let used = cols as f32 * tile + (cols - 1) as f32 * GAP;
+            let used = cols as f32 * tile + (cols - 1) as f32 * ALBUM_TILE_GAP;
             assert!(used <= width, "{width}: {used}");
             assert!(used > width - cols as f32, "{width}: {used}");
             if width >= TILE_TARGET {

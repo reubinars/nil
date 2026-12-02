@@ -10,9 +10,18 @@ use crate::art::ArtLoader;
 use crate::backend::Album;
 use crate::fmt::duration;
 use crate::plugins::panel::{Element, Panel, PanelTrack};
-use crate::theme::{DISABLED, TEXT, TEXT_2, TEXT_3, bold, semibold};
-use crate::views::art_row::{self, ArtRow, DIM, ROW_H};
+use crate::theme::{
+    ART_ROW_SPACING, DISABLED, PANEL_HEADING_SIZE, PANEL_LABEL_SIZE, TEXT, TEXT_2, TEXT_3,
+    TEXT_DIM, bold, semibold,
+};
+use crate::theme::{PANEL_ELEMENT_SPACING, PANEL_SETTINGS_ELEMENT_SPACING};
+use crate::views::art_row::{self, ArtRow, ROW_H};
 use crate::views::track_list::{self, TrackListAction, TrackRow, pill};
+
+/// A progress bar's widest.
+const PROGRESS_MAX_W: f32 = 240.0;
+/// A text input's width, its submit pill beside it.
+const INPUT_W: f32 = 280.0;
 
 /// What a plugin's panel keeps between frames.
 #[derive(Debug, Default)]
@@ -59,6 +68,17 @@ pub enum PanelAction {
     Tracks(TrackListAction, Vec<TrackRow>),
 }
 
+/// A plugin's tab page.
+pub struct PanelData<'a> {
+    pub panel: &'a Panel,
+    /// The page heading: the plugin's label.
+    pub title: String,
+    /// The track now playing.
+    pub playing: Option<&'a Path>,
+    /// The library album of each listed track that has one.
+    pub albums: HashMap<PathBuf, Album>,
+}
+
 /// What drawing a panel's elements needs besides the elements.
 struct Draw<'a> {
     /// None in a settings panel, which has no inputs.
@@ -77,21 +97,18 @@ struct Tracks<'a> {
     art: &'a mut ArtLoader,
 }
 
-/// The plugin's tab: `title` as the page heading, then the elements.
+/// The plugin's tab: its title as the page heading, then the elements.
 pub fn show(
     ui: &mut Ui,
-    panel: &Panel,
+    data: &PanelData,
     state: &mut PanelState,
-    playing: Option<&Path>,
-    albums: &HashMap<PathBuf, Album>,
     art: &mut ArtLoader,
-    title: &str,
 ) -> Option<PanelAction> {
     let mut d = Draw {
         state: Some(state),
         tracks: Some(Tracks {
-            playing,
-            albums,
+            playing: data.playing,
+            albums: &data.albums,
             art,
         }),
         lists: 0,
@@ -99,9 +116,9 @@ pub fn show(
     ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 12.0;
-            crate::views::heading(ui, title, None);
-            let action = elements(ui, &panel.elements, &mut d);
+            ui.spacing_mut().item_spacing.y = PANEL_ELEMENT_SPACING;
+            crate::views::heading(ui, &data.title, None);
+            let action = elements(ui, &data.panel.elements, &mut d);
             ui.add_space(crate::views::bar::CLEARANCE);
             action
         })
@@ -117,7 +134,7 @@ pub fn show_settings(ui: &mut Ui, panel: &Panel) -> Option<PanelAction> {
         lists: 0,
     };
     ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.y = 8.0;
+        ui.spacing_mut().item_spacing.y = PANEL_SETTINGS_ELEMENT_SPACING;
         elements(ui, &panel.elements, &mut d)
     })
     .inner
@@ -146,7 +163,12 @@ fn element(ui: &mut Ui, e: &Element, d: &mut Draw) -> Option<PanelAction> {
     match e {
         Element::Heading { text, muted } => {
             let color = if *muted { TEXT_2 } else { TEXT };
-            ui.label(RichText::new(text).size(22.0).family(bold()).color(color));
+            ui.label(
+                RichText::new(text)
+                    .size(PANEL_HEADING_SIZE)
+                    .family(bold())
+                    .color(color),
+            );
         }
         Element::Text { text, muted } => {
             let color = if *muted { TEXT_2 } else { TEXT };
@@ -190,7 +212,7 @@ fn element(ui: &mut Ui, e: &Element, d: &mut Draw) -> Option<PanelAction> {
         }
         Element::Progress { value, label } => match value {
             Some(v) => {
-                let width = ui.available_width().min(240.0);
+                let width = ui.available_width().min(PROGRESS_MAX_W);
                 ui.add(egui::ProgressBar::new(*v).desired_width(width).text(label));
             }
             None => {
@@ -231,13 +253,13 @@ fn tracks(
     if let Some(label) = label {
         ui.label(
             RichText::new(label.to_uppercase())
-                .size(12.0)
+                .size(PANEL_LABEL_SIZE)
                 .family(semibold())
-                .color(DIM),
+                .color(TEXT_DIM),
         );
     }
     let mut action = track_list::action_pills(ui);
-    ui.spacing_mut().item_spacing.y = 2.0;
+    ui.spacing_mut().item_spacing.y = ART_ROW_SPACING;
     for (i, t) in items.iter().enumerate() {
         let (rect, resp) =
             ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
@@ -283,7 +305,7 @@ fn input(
         let edit = TextEdit::singleline(text)
             .id_salt(("panel_input", id))
             .hint_text(RichText::new(placeholder).color(TEXT_3))
-            .desired_width(280.0);
+            .desired_width(INPUT_W);
         let resp = ui.add(edit);
         ui.ctx()
             .accesskit_node_builder(resp.id, |b| b.set_label(placeholder));

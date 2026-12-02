@@ -54,7 +54,9 @@ fn next_from_the_bar_reaches_the_second_track() {
         app.now_playing().badge == Badge::BitPerfect
     });
     f.harness.key_press_modifiers(CTRL, egui::Key::ArrowRight);
-    f.wait_until("the second track", |app| app.now_playing().index == Some(1));
+    f.wait_until("the second track", |app| {
+        app.now_playing().index() == Some(1)
+    });
     f.harness.run();
     assert_eq!(f.harness.state().now_playing().badge, Badge::BitPerfect);
 }

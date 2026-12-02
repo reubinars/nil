@@ -1,8 +1,15 @@
 //! Spectrum bars: one per band, rising from the bottom of their rect.
 
-use egui::{Color32, CornerRadius, Pos2, Rect, Role, Sense, Ui, WidgetInfo};
+use egui::{CornerRadius, Pos2, Rect, Role, Sense, Ui, WidgetInfo};
 
+use crate::theme::{SPECTRUM_BOTTOM, SPECTRUM_MINI, SPECTRUM_TOP};
 use crate::views::gradient_rect;
+
+/// The corners of a bar in the bar's mini spectrum.
+const MINI_BAR_RADIUS: u8 = 1;
+/// The space between bars, large and mini.
+const LARGE_BAR_GAP: f32 = 3.0;
+const MINI_BAR_GAP: f32 = 2.0;
 
 #[derive(Clone, Copy)]
 pub enum Style {
@@ -21,10 +28,11 @@ pub fn show(ui: &mut Ui, rect: Rect, levels: &[f32], style: Style) {
     }
     let n = levels.len() as f32;
     let gap = match style {
-        Style::Large => 3.0,
-        Style::Mini => 2.0,
+        Style::Large => LARGE_BAR_GAP,
+        Style::Mini => MINI_BAR_GAP,
     };
-    let w = ((rect.width() - gap * (n - 1.0)) / n).max(1.0);
+    let gaps = (levels.len() - 1) as f32;
+    let w = ((rect.width() - gap * gaps) / n).max(1.0);
     let p = ui.painter();
     for (i, &level) in levels.iter().enumerate() {
         let h = level.clamp(0.0, 1.0) * rect.height();
@@ -37,14 +45,9 @@ pub fn show(ui: &mut Ui, rect: Rect, levels: &[f32], style: Style) {
             Pos2::new(x + w, rect.bottom()),
         );
         match style {
-            Style::Large => gradient_rect(
-                p,
-                bar,
-                Color32::from_white_alpha(242),
-                Color32::from_white_alpha(89),
-            ),
+            Style::Large => gradient_rect(p, bar, SPECTRUM_TOP, SPECTRUM_BOTTOM),
             Style::Mini => {
-                p.rect_filled(bar, CornerRadius::same(1), Color32::from_white_alpha(191));
+                p.rect_filled(bar, CornerRadius::same(MINI_BAR_RADIUS), SPECTRUM_MINI);
             }
         }
     }

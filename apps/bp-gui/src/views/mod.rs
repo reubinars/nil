@@ -24,14 +24,32 @@ use std::sync::Arc;
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{
     Align2, Color32, CornerRadius, FontId, Galley, Painter, Pos2, Rect, Response, Role, Sense, Ui,
-    WidgetInfo,
+    Vec2, WidgetInfo,
 };
 
 use crate::art::ArtState;
 use crate::fmt::initials;
-use crate::theme::{TEXT, TEXT_2};
+use crate::theme::PAGE_COUNT_GAP;
+use crate::theme::SWITCH_LABEL_GAP;
+use crate::theme::{
+    ART_PLACEHOLDER, PAGE_COUNT_SIZE, PAGE_TITLE_SIZE, SHADOW, SHADOW_GROWS, SHADOW_OFFSET,
+    SWITCH_LABEL_SIZE, TEXT, TEXT_2, UNTINTED,
+};
+use egui::epaint::CornerRadiusF32;
 
-const ART_PLACEHOLDER: Color32 = Color32::from_rgb(0x1D, 0x1D, 0x1D);
+/// A switch's track.
+const SWITCH_TRACK: Vec2 = egui::vec2(30.0, 16.0);
+/// A switch's knob, and its inset from the track's end.
+const KNOB_RADIUS: f32 = 6.0;
+const KNOB_INSET: f32 = 2.0;
+/// Where a page count's centre sits down the title's height: on its lower third, so
+/// the baselines roughly align.
+const COUNT_CENTRE: f32 = 0.72;
+/// Art initials' font size, as a share of the art's width.
+const INITIALS_SCALE: f32 = 0.28;
+/// The middle and the far edge of a texture, in its 0…1 coordinates.
+const UV_MIDDLE: f32 = 0.5;
+const UV_END: f32 = 1.0;
 
 /// Single-line text cut with an ellipsis at `width`.
 pub(crate) fn truncated(
@@ -67,16 +85,18 @@ pub(crate) fn heading(ui: &mut Ui, title: &str, count: Option<&str>) {
     let count_g = count.map(|c| {
         ui.painter().layout_no_wrap(
             c.to_owned(),
-            FontId::proportional(14.0),
+            FontId::proportional(PAGE_COUNT_SIZE),
             crate::theme::TEXT_3,
         )
     });
-    let count_w = count_g.as_ref().map_or(0.0, |g| g.size().x + 14.0);
+    let count_w = count_g
+        .as_ref()
+        .map_or(0.0, |g| g.size().x + PAGE_COUNT_GAP);
     let width = ui.available_width();
     let title_g = truncated(
         ui,
         title,
-        FontId::new(40.0, crate::theme::bold()),
+        FontId::new(PAGE_TITLE_SIZE, crate::theme::bold()),
         crate::theme::TEXT,
         (width - count_w).max(0.0),
     );
@@ -92,10 +112,9 @@ pub(crate) fn heading(ui: &mut Ui, title: &str, count: Option<&str>) {
     let title_w = title_g.size().x;
     p.galley(rect.left_top(), title_g, Color32::PLACEHOLDER);
     if let Some(g) = count_g {
-        // Baselines roughly aligned: the count sits on the title's lower third.
-        let y = rect.top() + height * 0.72 - g.size().y / 2.0;
+        let y = rect.top() + height * COUNT_CENTRE - g.size().y / 2.0;
         p.galley(
-            Pos2::new(rect.left() + title_w + 14.0, y),
+            Pos2::new(rect.left() + title_w + PAGE_COUNT_GAP, y),
             g,
             Color32::PLACEHOLDER,
         );
@@ -105,13 +124,14 @@ pub(crate) fn heading(ui: &mut Ui, title: &str, count: Option<&str>) {
 /// An on/off switch with `label` to its right; a click anywhere on it flips `on`.
 /// On: a light track with a dark knob; off: a dark track with a grey knob.
 pub(crate) fn switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
-    let track = egui::vec2(30.0, 16.0);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), FontId::proportional(14.0), TEXT);
-    let gap = 8.0;
+    let track = SWITCH_TRACK;
+    let galley = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        FontId::proportional(SWITCH_LABEL_SIZE),
+        TEXT,
+    );
     let size = egui::vec2(
-        track.x + gap + galley.size().x,
+        track.x + SWITCH_LABEL_GAP + galley.size().x,
         track.y.max(galley.size().y),
     );
     let (rect, mut resp) = ui.allocate_exact_size(size, Sense::click());
@@ -132,16 +152,17 @@ pub(crate) fn switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
             (crate::theme::HOVER, TEXT_2)
         };
         let p = ui.painter();
-        p.rect_filled(t, CornerRadius::same(8), fill);
-        let r = 6.0;
+        // Half the track's height, so its ends are round.
+        p.rect_filled(t, track.y / 2.0, fill);
+        let r = KNOB_RADIUS;
         let x = if checked {
-            t.right() - 2.0 - r
+            t.right() - KNOB_INSET - r
         } else {
-            t.left() + 2.0 + r
+            t.left() + KNOB_INSET + r
         };
         p.circle_filled(Pos2::new(x, t.center().y), r, knob_fill);
         let y = rect.center().y - galley.size().y / 2.0;
-        p.galley(Pos2::new(t.right() + gap, y), galley, TEXT);
+        p.galley(Pos2::new(t.right() + SWITCH_LABEL_GAP, y), galley, TEXT);
     }
     resp
 }
@@ -164,14 +185,13 @@ pub(crate) fn gradient_rect(p: &Painter, rect: Rect, top: Color32, bottom: Color
 }
 
 /// A soft drop shadow under `rect`.
-pub(crate) fn shadow(p: &Painter, rect: Rect, radius: f32) {
-    for (grow, alpha) in [(6.0, 14u8), (4.0, 24), (2.0, 36)] {
-        let r = rect.translate(egui::vec2(0.0, 4.0)).expand(grow);
-        p.rect_filled(
-            r,
-            CornerRadius::same((radius + grow).min(255.0) as u8),
-            Color32::from_black_alpha(alpha),
-        );
+pub(crate) fn shadow(p: &Painter, rect: Rect, radius: impl Into<CornerRadius>) {
+    let radius = CornerRadiusF32::from(radius.into());
+    for (grow, color) in SHADOW_GROWS.into_iter().zip(SHADOW) {
+        let r = rect.translate(egui::vec2(0.0, SHADOW_OFFSET)).expand(grow);
+        let mut corners = radius;
+        corners += grow;
+        p.rect_filled(r, corners, color);
     }
 }
 
@@ -182,9 +202,9 @@ pub(crate) fn paint_art_rounded(
     rect: Rect,
     state: &ArtState,
     title: &str,
-    radius: f32,
+    radius: impl Into<CornerRadius>,
 ) {
-    let corner = CornerRadius::same(radius.min(255.0) as u8);
+    let corner = radius.into();
     match state {
         ArtState::Ready(tex) => {
             let s = tex.size_vec2();
@@ -193,14 +213,19 @@ pub(crate) fn paint_art_rounded(
             let (rw, rh) = (rect.width().max(1.0), rect.height().max(1.0));
             let uv = if w / h > rw / rh {
                 let u = (rw / rh) * h / w;
-                Rect::from_min_max(Pos2::new(0.5 - u / 2.0, 0.0), Pos2::new(0.5 + u / 2.0, 1.0))
+                Rect::from_min_max(
+                    Pos2::new(UV_MIDDLE - u / 2.0, 0.0),
+                    Pos2::new(UV_MIDDLE + u / 2.0, UV_END),
+                )
             } else {
                 let v = (rh / rw) * w / h;
-                Rect::from_min_max(Pos2::new(0.0, 0.5 - v / 2.0), Pos2::new(1.0, 0.5 + v / 2.0))
+                Rect::from_min_max(
+                    Pos2::new(0.0, UV_MIDDLE - v / 2.0),
+                    Pos2::new(UV_END, UV_MIDDLE + v / 2.0),
+                )
             };
             p.add(
-                egui::epaint::RectShape::filled(rect, corner, Color32::WHITE)
-                    .with_texture(tex.id(), uv),
+                egui::epaint::RectShape::filled(rect, corner, UNTINTED).with_texture(tex.id(), uv),
             );
         }
         ArtState::Loading | ArtState::Missing => {
@@ -209,7 +234,7 @@ pub(crate) fn paint_art_rounded(
                 rect.center(),
                 Align2::CENTER_CENTER,
                 initials(title),
-                FontId::new(rect.width() * 0.28, crate::theme::bold()),
+                FontId::new(rect.width() * INITIALS_SCALE, crate::theme::bold()),
                 TEXT_2,
             );
         }

@@ -6,21 +6,37 @@ use egui::{
     Align, CornerRadius, FontId, Id, Layout, Modal, Pos2, Role, Sense, Ui, WidgetInfo, vec2,
 };
 
-use crate::theme::{BORDER, HOVER, TEXT, TEXT_2, TEXT_3};
+use crate::theme::RULE_WIDTH;
+use crate::theme::{
+    BORDER, DIALOG_ERROR_GAP, DIALOG_GAP, ERROR_TEXT, HEADING_GAP, HOVER, LIST_ROW_RADIUS,
+    PILL_SPACING, PILLS_GAP, PLAYLIST_NOTE_SIZE, PLAYLIST_ROW_SIZE, TEXT, TEXT_2, TEXT_3,
+};
+use crate::theme::{PLAYLIST_HEADER_GAP, PLAYLIST_NOTE_GAP, PLAYLIST_ROW_PADDING};
 use crate::views::context_menu::RowAction;
 use crate::views::track_list::{self, RowSelect, TrackListAction, TrackRow, pill};
 use crate::views::{count, heading, truncated};
 
 const ROW_HEIGHT: f32 = 52.0;
+/// The width beside the heading kept for the New playlist button.
+const BUTTON_AREA_W: f32 = 220.0;
+/// The delete confirmation's width.
+const DELETE_DIALOG_W: f32 = 360.0;
 
 pub enum PlaylistsAction {
     Open(String),
     New,
 }
 
+/// What the Playlists list shows.
+pub struct PlaylistsData<'a> {
+    /// The saved playlists' names.
+    pub names: &'a [String],
+}
+
 /// The playlist names, with a New playlist button beside the heading; returns what
 /// was clicked.
-pub fn list_page(ui: &mut Ui, names: &[String]) -> Option<PlaylistsAction> {
+pub fn list_page(ui: &mut Ui, data: &PlaylistsData<'_>) -> Option<PlaylistsAction> {
+    let names = data.names;
     let mut open = None;
     let top = ui.cursor().min;
     heading(
@@ -30,7 +46,7 @@ pub fn list_page(ui: &mut Ui, names: &[String]) -> Option<PlaylistsAction> {
     );
     let right = ui.max_rect().right();
     let button_area = egui::Rect::from_min_max(
-        Pos2::new(right - 220.0, top.y),
+        Pos2::new(right - BUTTON_AREA_W, top.y),
         Pos2::new(right, ui.cursor().top()),
     );
     ui.scope_builder(
@@ -43,7 +59,7 @@ pub fn list_page(ui: &mut Ui, names: &[String]) -> Option<PlaylistsAction> {
             }
         },
     );
-    ui.add_space(24.0);
+    ui.add_space(HEADING_GAP);
     egui::ScrollArea::vertical()
         .id_salt("playlists_list")
         .auto_shrink([false, false])
@@ -73,21 +89,24 @@ fn name_row(ui: &mut Ui, name: &str) -> egui::Response {
         let galley = truncated(
             ui,
             name,
-            FontId::proportional(16.0),
+            FontId::proportional(PLAYLIST_ROW_SIZE),
             TEXT,
-            (rect.width() - 24.0).max(0.0),
+            (rect.width() - 2.0 * PLAYLIST_ROW_PADDING).max(0.0),
         );
         let p = ui.painter();
         if resp.hovered() {
-            p.rect_filled(rect, CornerRadius::same(4), HOVER);
+            p.rect_filled(rect, CornerRadius::same(LIST_ROW_RADIUS), HOVER);
         }
         p.hline(
             rect.x_range(),
-            rect.bottom() - 0.5,
-            egui::Stroke::new(1.0, BORDER),
+            rect.bottom() - RULE_WIDTH / 2.0,
+            egui::Stroke::new(RULE_WIDTH, BORDER),
         );
         p.galley(
-            Pos2::new(rect.left() + 12.0, rect.center().y - galley.size().y / 2.0),
+            Pos2::new(
+                rect.left() + PLAYLIST_ROW_PADDING,
+                rect.center().y - galley.size().y / 2.0,
+            ),
             galley,
             TEXT,
         );
@@ -115,15 +134,25 @@ pub struct PageRows<'a> {
     pub select: RowSelect<'a>,
 }
 
+/// What one playlist's page shows.
+pub struct PlaylistData<'a> {
+    pub name: &'a str,
+    /// An error message when the file could not be read.
+    pub rows: Result<PageRows<'a>, &'a str>,
+    /// The file of the track now playing, to mark its row.
+    pub playing: Option<&'a Path>,
+    /// The play queue was started from this playlist and is still playing.
+    pub playing_now: bool,
+}
+
 /// One playlist: its name, the Play / Queue / Rename / Delete buttons and its tracks.
-/// `rows` is an error message when the file could not be read.
-pub fn playlist_page(
-    ui: &mut Ui,
-    name: &str,
-    rows: Result<PageRows<'_>, &str>,
-    playing: Option<&Path>,
-    playing_now: bool,
-) -> Option<PlaylistAction> {
+pub fn playlist_page(ui: &mut Ui, data: PlaylistData<'_>) -> Option<PlaylistAction> {
+    let PlaylistData {
+        name,
+        rows,
+        playing,
+        playing_now,
+    } = data;
     let mut action = None;
     let (n, hidden) = rows
         .as_ref()
@@ -131,31 +160,31 @@ pub fn playlist_page(
     let tracks = count(n, "track", "tracks");
     if hidden > 0 {
         heading(ui, name, None);
-        ui.add_space(4.0);
+        ui.add_space(PLAYLIST_NOTE_GAP);
         ui.label(
             egui::RichText::new(format!("{tracks} · {hidden} not found"))
-                .size(14.0)
+                .size(PLAYLIST_NOTE_SIZE)
                 .color(TEXT_3),
         );
     } else {
         heading(ui, name, Some(&tracks));
     }
     if playing_now {
-        ui.add_space(4.0);
+        ui.add_space(PLAYLIST_NOTE_GAP);
         ui.label(
             egui::RichText::new("Playing now · changes apply next time you play it.")
-                .size(14.0)
+                .size(PLAYLIST_NOTE_SIZE)
                 .color(TEXT_3),
         );
     }
-    ui.add_space(16.0);
+    ui.add_space(PLAYLIST_HEADER_GAP);
     let ok = rows.is_ok();
     egui::ScrollArea::vertical()
         .id_salt("playlist_page")
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
+                ui.spacing_mut().item_spacing.x = PILL_SPACING;
                 if ok {
                     if pill(ui, "Play", "Play playlist", true).clicked() {
                         action = Some(PlaylistAction::Play);
@@ -171,7 +200,7 @@ pub fn playlist_page(
                     action = Some(PlaylistAction::Delete);
                 }
             });
-            ui.add_space(16.0);
+            ui.add_space(PILLS_GAP);
             match rows {
                 Ok(page) => {
                     if page.file_len == 0 {
@@ -213,13 +242,13 @@ pub fn playlist_page(
 pub fn delete_dialog(ctx: &egui::Context, name: &str, error: Option<&str>) -> Option<bool> {
     let mut answer = None;
     let modal = Modal::new(Id::unique("delete_playlist")).show(ctx, |ui| {
-        ui.set_width(360.0);
+        ui.set_width(DELETE_DIALOG_W);
         ui.label(format!("Delete playlist \"{name}\"?"));
         if let Some(e) = error {
-            ui.add_space(6.0);
-            ui.label(egui::RichText::new(e).color(egui::Color32::from_rgb(0xE5, 0x73, 0x73)));
+            ui.add_space(DIALOG_ERROR_GAP);
+            ui.label(egui::RichText::new(e).color(ERROR_TEXT));
         }
-        ui.add_space(12.0);
+        ui.add_space(DIALOG_GAP);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if ui.button("Delete").clicked() {
                 answer = Some(true);

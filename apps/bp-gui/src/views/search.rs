@@ -8,14 +8,23 @@ use crate::backend::{AlbumId, ArtistId, Track};
 use crate::fmt::{duration, short_format};
 use crate::state::search::SearchResults;
 use crate::state::selection::{ListId, Selection};
-use crate::theme::{HOVER, SELECTED, TEXT, TEXT_2, TEXT_3, semibold};
-use crate::views::albums::{GAP, TileAction, TileMenu, layout, tile_widget};
+use crate::theme::{
+    ALBUM_TILE_GAP, SEARCH_ALBUM_ROW_GAP, SEARCH_SECTION_ABOVE, SEARCH_SECTION_BELOW,
+};
+use crate::theme::{
+    HOVER, LIST_ROW_RADIUS, NO_RESULTS_SIZE, SEARCH_ROW_MONO_SIZE, SEARCH_ROW_SECONDARY_SIZE,
+    SEARCH_ROW_TITLE_SIZE, SECTION_TITLE_SIZE, SELECTED, TEXT, TEXT_2, TEXT_3, semibold,
+};
+use crate::theme::{ROW_COLUMN_GAP, ROW_INSET, SEARCH_ROW_LINE_GAP};
+use crate::views::albums::{TileAction, TileMenu, layout, tile_widget};
 use crate::views::context_menu::{self, MenuAction, MenuPlace, MenuSpec, RowAction};
 use crate::views::{artists, heading, truncated};
 
 const ROW_HEIGHT: f32 = 48.0;
 const FORMAT_W: f32 = 110.0;
 const DURATION_W: f32 = 60.0;
+/// The space above the no-results message is the page's height over this: a third.
+const NO_RESULTS_PARTS: f32 = 3.0;
 
 pub enum SearchAction {
     Artist(ArtistId),
@@ -26,26 +35,23 @@ pub enum SearchAction {
     Row(RowAction),
 }
 
-/// What the track rows' selection and menu need.
-pub struct TrackRows<'a> {
+/// What the search page draws: the results, and what the rows' selection and menus need.
+pub struct SearchData<'a> {
+    pub results: &'a SearchResults,
     pub selection: &'a Selection,
     pub playlists: &'a [String],
     pub device_ready: bool,
 }
 
-pub fn show(
-    ui: &mut Ui,
-    r: &SearchResults,
-    art: &mut ArtLoader,
-    rows: &TrackRows,
-) -> Option<SearchAction> {
+pub fn show(ui: &mut Ui, rows: &SearchData, art: &mut ArtLoader) -> Option<SearchAction> {
+    let r = rows.results;
     let mut action = None;
     if r.is_empty() {
         ui.vertical_centered(|ui| {
-            ui.add_space((ui.available_height() / 3.0).max(0.0));
+            ui.add_space((ui.available_height() / NO_RESULTS_PARTS).max(0.0));
             ui.label(
                 egui::RichText::new(format!("No results for “{}”", r.query))
-                    .size(16.0)
+                    .size(NO_RESULTS_SIZE)
                     .color(TEXT_2),
             );
         });
@@ -67,7 +73,7 @@ pub fn show(
                 let (cols, side) = layout(ui.available_width());
                 for row in r.albums.chunks(cols) {
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = GAP;
+                        ui.spacing_mut().item_spacing.x = ALBUM_TILE_GAP;
                         for album in row {
                             let menu = TileMenu {
                                 playlists: rows.playlists,
@@ -84,7 +90,7 @@ pub fn show(
                             }
                         }
                     });
-                    ui.add_space(16.0);
+                    ui.add_space(SEARCH_ALBUM_ROW_GAP);
                 }
             }
             if !r.tracks.is_empty() {
@@ -116,14 +122,16 @@ pub fn show(
 
 /// A section title, 22 px semibold.
 fn section(ui: &mut Ui, title: &str) {
-    ui.add_space(28.0);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(title.to_owned(), FontId::new(22.0, semibold()), TEXT);
+    ui.add_space(SEARCH_SECTION_ABOVE);
+    let galley = ui.painter().layout_no_wrap(
+        title.to_owned(),
+        FontId::new(SECTION_TITLE_SIZE, semibold()),
+        TEXT,
+    );
     let (rect, resp) = ui.allocate_exact_size(galley.size(), Sense::hover());
     resp.widget_info(|| WidgetInfo::labeled(Role::Heading, true, title));
     ui.painter().galley(rect.min, galley, TEXT);
-    ui.add_space(14.0);
+    ui.add_space(SEARCH_SECTION_BELOW);
 }
 
 /// Title over "artist · album", then format and length.
@@ -136,27 +144,34 @@ fn track_row(ui: &mut Ui, t: &Track, artist: &str, album: &str, selected: bool) 
     }
     if selected {
         ui.painter()
-            .rect_filled(rect, CornerRadius::same(4), SELECTED);
+            .rect_filled(rect, CornerRadius::same(LIST_ROW_RADIUS), SELECTED);
     } else if resp.hovered() {
-        ui.painter().rect_filled(rect, CornerRadius::same(4), HOVER);
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(LIST_ROW_RADIUS), HOVER);
     }
-    let dur_right = rect.right() - 12.0;
+    let dur_right = rect.right() - ROW_INSET;
     let fmt_left = dur_right - DURATION_W - FORMAT_W;
-    let x = rect.left() + 12.0;
-    let width = (fmt_left - x - 12.0).max(0.0);
-    let title = truncated(ui, &t.title, FontId::proportional(14.0), TEXT, width);
+    let x = rect.left() + ROW_INSET;
+    let width = (fmt_left - x - ROW_COLUMN_GAP).max(0.0);
+    let title = truncated(
+        ui,
+        &t.title,
+        FontId::proportional(SEARCH_ROW_TITLE_SIZE),
+        TEXT,
+        width,
+    );
     let sub = truncated(
         ui,
         &format!("{artist} · {album}"),
-        FontId::proportional(12.0),
+        FontId::proportional(SEARCH_ROW_SECONDARY_SIZE),
         TEXT_2,
         width,
     );
     let cy = rect.center().y;
     let p = ui.painter();
     p.galley(Pos2::new(x, cy - title.size().y), title, TEXT);
-    p.galley(Pos2::new(x, cy + 1.0), sub, TEXT_2);
-    let mono = FontId::monospace(12.0);
+    p.galley(Pos2::new(x, cy + SEARCH_ROW_LINE_GAP), sub, TEXT_2);
+    let mono = FontId::monospace(SEARCH_ROW_MONO_SIZE);
     p.text(
         Pos2::new(fmt_left, cy),
         Align2::LEFT_CENTER,

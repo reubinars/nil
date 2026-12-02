@@ -95,7 +95,8 @@ fn apply(smtc: &SystemMediaTransportControls, update: &Update) -> Result<()> {
             smtc.SetPlaybackStatus(match status {
                 Status::Playing => MediaPlaybackStatus::Playing,
                 Status::Paused => MediaPlaybackStatus::Paused,
-                Status::Stopped => MediaPlaybackStatus::Stopped,
+                // Closed, not Stopped: Windows keeps listing a stopped session.
+                Status::Stopped => MediaPlaybackStatus::Closed,
             })?;
             // With nothing loaded there is nothing to control: the session hides.
             smtc.SetIsEnabled(*status != Status::Stopped)

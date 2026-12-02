@@ -9,12 +9,13 @@ use crate::state::selection::ListId;
 use crate::views::context_menu::{MenuAction, MenuTarget, RowAction};
 
 use crate::playlists::Entry;
-use crate::views::name_dialog::NameDialog;
 
-use super::{BpApp, Dialog, GuiEdit, album_items, unlisted_path_item};
+use crate::state::play_queue::QueueEdit;
+
+use super::{Dialog, Effect, Model, NameAsk, album_items, unlisted_path_item};
 
 /// The list a clicked row belongs to.
-pub(super) enum Origin {
+pub enum Origin {
     /// The open album page's tracks; rows are track indices.
     Album(AlbumId),
     /// The search page's tracks; rows index the results' tracks.
@@ -27,9 +28,9 @@ pub(super) enum Origin {
     Queue,
 }
 
-impl BpApp {
+impl Model {
     /// Applies what a row reported.
-    pub(super) fn row_action(&mut self, origin: Origin, action: RowAction) {
+    pub(crate) fn row_action(&mut self, origin: Origin, action: RowAction) {
         match action {
             RowAction::Select(row, how) => {
                 if let Some((list, shown)) = self.list(&origin) {
@@ -52,19 +53,19 @@ impl BpApp {
             RowAction::Menu(rows, action) => self.menu(origin, rows, action),
             RowAction::Drop { rows, gap } => match &origin {
                 Origin::Playlist(name) => self.move_rows(name, &rows, gap),
-                Origin::Queue => self.edit_queue(GuiEdit::Move { rows, gap }),
+                Origin::Queue => self.edit_queue(QueueEdit::Move { rows, gap }),
                 _ => {}
             },
         }
     }
 
     /// Applies a menu choice made on `rows` of `origin`.
-    pub(super) fn menu(&mut self, origin: Origin, rows: Vec<usize>, action: MenuAction) {
+    pub(crate) fn menu(&mut self, origin: Origin, rows: Vec<usize>, action: MenuAction) {
         match action {
             MenuAction::Play => self.menu_play(&origin, &rows),
             // In the queue, Play next moves the rows rather than adding them again.
             MenuAction::PlayNext if matches!(origin, Origin::Queue) => {
-                self.edit_queue(GuiEdit::PlayNext(rows));
+                self.edit_queue(QueueEdit::PlayNext(rows));
             }
             MenuAction::PlayNext => {
                 let items = self.items_of(&origin, &rows);
@@ -90,21 +91,21 @@ impl BpApp {
                 let entries = self.entries_of(&origin, &rows);
                 if !entries.is_empty() {
                     self.dialog = Some(Dialog::NewPlaylist {
-                        dialog: NameDialog::new("New playlist", "Create", "", false),
+                        ask: NameAsk::new("New playlist", "Create", "", false),
                         add: Some(entries),
                     });
                 }
             }
             MenuAction::Remove => match &origin {
                 Origin::Playlist(name) => self.remove_rows(name, &rows),
-                Origin::Queue => self.edit_queue(GuiEdit::Remove(rows)),
+                Origin::Queue => self.edit_queue(QueueEdit::Remove(rows)),
                 _ => {}
             },
         }
     }
 
     /// Ctrl+A: every row of `origin`'s list.
-    pub(super) fn select_all(&mut self, origin: &Origin) {
+    pub(crate) fn select_all(&mut self, origin: &Origin) {
         if let Some((list, shown)) = self.list(origin) {
             self.selection.select_all(&list, &shown);
         }
@@ -134,7 +135,7 @@ impl BpApp {
                 };
                 return Some((ListId::Playlist(name.clone()), shown));
             }
-            Origin::Queue => (ListId::Queue, self.now_playing.queue.len()),
+            Origin::Queue => (ListId::Queue, self.now_playing.queue().len()),
             Origin::AlbumTile(_) => return None,
         };
         Some((list, (0..n).collect()))
@@ -174,7 +175,7 @@ impl BpApp {
             },
             Origin::Queue => rows
                 .iter()
-                .filter_map(|&i| self.now_playing.queue.get(i))
+                .filter_map(|&i| self.now_playing.queue().get(i))
                 .map(|item| item.path.clone())
                 .collect(),
         };
@@ -245,8 +246,8 @@ impl BpApp {
 
     /// Plays the queue again from index `row`.
     fn play_queue_from(&mut self, row: usize) {
-        if row < self.now_playing.queue.len() {
-            let items = self.now_playing.queue.clone();
+        if row < self.now_playing.queue().len() {
+            let items = self.now_playing.queue().to_vec();
             self.send(PlayerCommand::Play { items, start: row });
         }
     }
@@ -313,7 +314,7 @@ impl BpApp {
         self.selection_np = false;
         self.selection
             .set(&ListId::Album(album.id), row.into_iter().collect());
-        self.reveal = row;
+        self.effects.push(Effect::Reveal(row));
     }
 
     fn go_to_artist(&mut self, origin: &Origin, rows: &[usize]) {
@@ -327,5 +328,55 @@ impl BpApp {
         if let Some(album) = album {
             self.open(Page::Artist(album.artist_id));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::backend::PlayerCommand;
+    use crate::model::test_support::setup_with;
+    use crate::model::{AppAction, Effect};
+    use crate::state::nav::Page;
+    use crate::views::context_menu::{MenuAction, RowAction};
+    use crate::views::search::SearchAction;
+
+    #[test]
+    fn going_to_a_rows_album_reveals_the_track() {
+        let mut s = setup_with(&["One", "Two"]);
+        s.save("Mix", &["Two"]);
+        s.open_playlist("Mix");
+        let effects = s.row(RowAction::Menu(vec![0], MenuAction::GoToAlbum));
+        assert!(matches!(s.model.nav().current(), Page::Album { .. }));
+        assert!(effects.contains(&Effect::Reveal(Some(1))));
+    }
+
+    #[test]
+    fn activating_a_search_track_plays_its_album_from_it() {
+        let mut s = setup_with(&["One", "Two"]);
+        s.act(AppAction::Open(Page::Search("two".into())));
+        s.model.search_data();
+        s.act(AppAction::Search(SearchAction::Row(RowAction::Activate(0))));
+        let Some(PlayerCommand::Play { items, start }) = s.last_sent() else {
+            panic!("no Play sent");
+        };
+        let titles: Vec<&str> = items.iter().map(|i| i.title.as_str()).collect();
+        assert_eq!((titles, start), (vec!["One", "Two"], 1));
+    }
+
+    #[test]
+    fn a_search_album_menu_acts_on_the_album() {
+        let mut s = setup_with(&["One", "Two"]);
+        s.act(AppAction::Open(Page::Search("first".into())));
+        s.model.search_data();
+        let album = s.model.library.albums(None)[0].id;
+        s.act(AppAction::Search(SearchAction::AlbumMenu(
+            album,
+            MenuAction::Play,
+        )));
+        let Some(PlayerCommand::Play { items, start }) = s.last_sent() else {
+            panic!("no Play sent");
+        };
+        let titles: Vec<&str> = items.iter().map(|i| i.title.as_str()).collect();
+        assert_eq!((titles, start), (vec!["One", "Two"], 0));
     }
 }
