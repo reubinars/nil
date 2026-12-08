@@ -1,6 +1,13 @@
 nil release notes
 =================
 
+0.5.1
+-----
+
+Fixes
+- Clicking the search icon in the title bar opens the search field again.
+  (Ctrl+F already worked.)
+
 0.5.0
 -----
 

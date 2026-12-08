@@ -295,9 +295,9 @@ fn search(ui: &mut Ui, right: f32, width: f32, centre_y: f32, query: &mut String
         ui.scope_id().with("title_bar_search_lens"),
         Sense::click(),
     );
-    if lens_resp.clicked() {
-        ctx.memory_mut(|m| m.request_focus(search_id()));
-    }
+    // Focus is asked for once the field is drawn: asked for now, the field would give it
+    // up this same frame to a click outside its own rect.
+    let lens_clicked = lens_resp.clicked();
     let lit = lens_resp.hovered() && !opened;
     if lit {
         ui.painter()
@@ -330,6 +330,9 @@ fn search(ui: &mut Ui, right: f32, width: f32, centre_y: f32, query: &mut String
             ui.add_sized(text.size(), edit)
         })
         .inner;
+    if lens_clicked {
+        resp.request_focus();
+    }
     ctx.accesskit_node_builder(resp.id, |b| b.set_label("Search"));
     // Focus shows as the brighter fill and the caret, with no ring (the approved mockup).
     ctx.data_mut(|d| d.insert_temp(search_rect_id(), rect));

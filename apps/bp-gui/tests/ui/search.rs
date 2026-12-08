@@ -295,3 +295,17 @@ fn the_focused_search_field_has_no_outline() {
         .collect();
     assert!(around.is_empty(), "an outline around the field: {around:?}");
 }
+
+#[test]
+fn clicking_the_lens_opens_the_field_with_the_keyboard_in_it() {
+    let mut f = library();
+    let field = f.harness.get_by_label("Search").rect();
+    // The lens sits just left of the field, 40 px wide.
+    let lens = egui::pos2(field.left() - 20.0, field.center().y);
+    pointer(&mut f, lens, None);
+    pointer(&mut f, lens, Some(true));
+    pointer(&mut f, lens, Some(false));
+    f.advance(0.5);
+    assert!(f.harness.get_by_label("Search").is_focused());
+    assert!(f.harness.get_by_label("Search").rect().width() > 100.0);
+}
