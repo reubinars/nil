@@ -1,13 +1,11 @@
 //! A modal asking for a playlist name, with a confirm step before replacing one.
 
 use egui::text::{CCursor, CCursorRange};
-use egui::{Align, Id, Key, Layout, Modal, RichText, TextEdit};
+use egui::{Key, RichText, TextEdit};
 
 use crate::playlists::sanitize;
-use crate::theme::{DIALOG_ERROR_GAP, DIALOG_GAP, ERROR_TEXT};
-
-/// The dialog's width.
-const WIDTH: f32 = 360.0;
+use crate::theme::{DIALOG_ERROR_GAP, ERROR_TEXT};
+use crate::views::dialog::{Dialog, field};
 
 pub enum DialogEvent {
     Cancel,
@@ -52,65 +50,56 @@ impl NameDialog {
         error: Option<&str>,
         exists: impl Fn(&str) -> bool,
     ) -> Option<DialogEvent> {
-        let mut event = None;
-        let modal = Modal::new(Id::unique("name_dialog")).show(ctx, |ui| {
-            ui.set_width(WIDTH);
-            ui.heading(&self.title);
-            ui.add_space(DIALOG_GAP);
-            if self.asking {
-                let shown = sanitize(self.name.trim());
-                ui.label(format!("Replace \"{shown}\"?"));
-                ui.add_space(DIALOG_GAP);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("Replace").clicked() {
-                        event = Some(DialogEvent::Submit(self.name.trim().to_owned()));
-                    }
-                    if ui.button("Cancel").clicked() {
-                        event = Some(DialogEvent::Cancel);
-                    }
+        if self.asking {
+            let shown = sanitize(self.name.trim());
+            let answer = Dialog::new("name_dialog_replace", &self.title, "Replace")
+                .destructive()
+                .show(ctx, |ui| {
+                    ui.label(format!("Replace \"{shown}\"?"));
                 });
-                return;
-            }
-            let edit = TextEdit::singleline(&mut self.name).desired_width(f32::INFINITY);
-            let resp = ui.add(edit);
-            ui.ctx()
-                .accesskit_node_builder(resp.id, |b| b.set_label("Playlist name"));
-            if !self.focused {
-                resp.request_focus();
-                // Select the name so typing replaces it.
-                if let Some(mut state) = TextEdit::load_state(ui.ctx(), resp.id) {
-                    let end = CCursor::new(self.name.chars().count());
-                    state
-                        .cursor
-                        .set_char_range(Some(CCursorRange::two(CCursor::new(0), end)));
-                    state.store(ui.ctx(), resp.id);
-                }
-                self.focused = true;
-            }
-            if resp.changed() {
-                event = Some(DialogEvent::Edited);
-            }
-            if let Some(e) = error {
-                ui.add_space(DIALOG_ERROR_GAP);
-                ui.label(RichText::new(e).color(ERROR_TEXT));
-            }
-            ui.add_space(DIALOG_GAP);
-            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            let can = !self.name.trim().is_empty();
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let ok = ui.add_enabled(can, egui::Button::new(self.ok));
-                if ok.clicked() || (enter && can) {
-                    event = self.submit(&exists);
-                }
-                if ui.button("Cancel").clicked() {
-                    event = Some(DialogEvent::Cancel);
+            return answer.map(|ok| {
+                if ok {
+                    DialogEvent::Submit(self.name.trim().to_owned())
+                } else {
+                    DialogEvent::Cancel
                 }
             });
-        });
-        if modal.should_close() && event.is_none() {
-            event = Some(DialogEvent::Cancel);
         }
-        event
+        let mut edited = false;
+        let mut enter = false;
+        let can = !self.name.trim().is_empty();
+        let title = self.title.clone();
+        let answer = Dialog::new("name_dialog", &title, self.ok)
+            .primary_enabled(can)
+            .focus_body()
+            .show(ctx, |ui| {
+                let resp = field(ui, &mut self.name, "Playlist name");
+                if !self.focused {
+                    resp.request_focus();
+                    // Select the name so typing replaces it.
+                    if let Some(mut state) = TextEdit::load_state(ui.ctx(), resp.id) {
+                        let end = CCursor::new(self.name.chars().count());
+                        state
+                            .cursor
+                            .set_char_range(Some(CCursorRange::two(CCursor::new(0), end)));
+                        state.store(ui.ctx(), resp.id);
+                    }
+                    self.focused = true;
+                }
+                edited = resp.changed();
+                enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                if let Some(e) = error {
+                    ui.add_space(DIALOG_ERROR_GAP);
+                    ui.label(RichText::new(e).color(ERROR_TEXT));
+                }
+            });
+        match answer {
+            Some(false) => Some(DialogEvent::Cancel),
+            Some(true) if can => self.submit(&exists),
+            _ if enter && can => self.submit(&exists),
+            _ if edited => Some(DialogEvent::Edited),
+            _ => None,
+        }
     }
 
     /// The event for pressing OK, or `None` after switching to the replace prompt.

@@ -1,4 +1,5 @@
-//! Playlist rows: select, menu, remove, undo and drag to reorder.
+//! Playlist rows: select, menu, remove, undo, and reorder by the handle: dragged, or Up
+//! and Down.
 
 use super::*;
 
@@ -26,6 +27,29 @@ fn open_abc(f: &mut Fixture) -> Vec<PathBuf> {
     files
 }
 
+/// The handle that moves row `title`.
+fn handle(f: &Fixture, title: &str) -> egui::Rect {
+    f.harness
+        .get_by_role_and_label(
+            Role::Button,
+            &format!("Move {title}. Use Up and Down to move"),
+        )
+        .rect()
+}
+
+/// Presses on row `title`'s handle and moves to `to`, holding the button.
+fn press_handle_and_move(f: &mut Fixture, title: &str, to: egui::Pos2) {
+    let start = handle(f, title).center();
+    press_at_and_move(f, start, to);
+}
+
+/// Drags row `title` by its handle to `to`.
+fn drag_handle(f: &mut Fixture, title: &str, to: egui::Pos2) {
+    press_handle_and_move(f, title, to);
+    pointer(f, to, Some(false));
+    f.harness.run();
+}
+
 fn remove_row(f: &mut Fixture, title: &str) {
     f.right_click_track(title);
     f.menu_item("Remove from playlist");
@@ -45,7 +69,8 @@ fn playlist_row_right_click_shows_the_playlist_menu() {
             "Play next",
             "Add to queue",
             "Add to playlist",
-            "Remove from playlist"
+            "Remove from playlist",
+            "File info"
         ]
     );
     f.menu_item("Add to playlist");
@@ -55,22 +80,22 @@ fn playlist_row_right_click_shows_the_playlist_menu() {
 }
 
 #[test]
-fn playlist_click_selects_and_ctrl_a_selects_every_shown_row() {
+fn playlist_click_selects_and_ctrl_a_selects_every_row() {
     let mut f = library();
     let mut files = real_files(&f, &["a", "c"]);
     files.insert(1, f.dir.path().join("gone.flac"));
     save_playlist(&f, "Mix", &files);
     open_playlist(&mut f, "Mix");
     f.click_track_with("c", Modifiers::NONE);
-    // Rows are file indices.
     assert_eq!(playlist_selection(&f, "Mix", 3), vec![2]);
+    // The row whose file is not found too.
     f.harness.key_press_modifiers(CTRL, egui::Key::A);
     f.harness.run();
-    assert_eq!(playlist_selection(&f, "Mix", 3), vec![0, 2]);
+    assert_eq!(playlist_selection(&f, "Mix", 3), vec![0, 1, 2]);
 }
 
 #[test]
-fn playlist_play_from_here_plays_the_shown_rows_from_it() {
+fn playlist_play_from_here_plays_the_rows_from_it() {
     let mut f = library();
     open_abc(&mut f);
     f.right_click_track("b");
@@ -214,8 +239,9 @@ fn plugin_add_to_the_open_playlist_clears_its_selection() {
     assert!(result.is_ok(), "{result:?}");
     f.harness.run();
     assert!(playlist_selection(&f, "Mix", 3).is_empty());
-    // Re-read: the new row is not on disk here, so it is counted as hidden.
-    f.harness.get_by_label("3 tracks · 1 not found");
+    // Re-read: the new row is not on disk here, so it is listed as not found.
+    f.harness
+        .get_by_label("3 tracks · 7 min · 1 not found · Edited just now");
     f.click_track_with("a", Modifiers::NONE);
     assert_eq!(playlist_selection(&f, "Mix", 3), vec![0]);
 }
@@ -255,7 +281,7 @@ fn drag_a_row_reorders_the_file() {
     let mut f = library();
     let files = open_abc(&mut f);
     let to = above(&f, "a");
-    drag_row(&mut f, "b", to);
+    drag_handle(&mut f, "b", to);
     assert_eq!(
         paths_of(&f, "Mix"),
         vec![files[1].clone(), files[0].clone(), files[2].clone()]
@@ -273,7 +299,7 @@ fn drag_several_selected_rows_moves_them_together() {
     f.click_track_with("a", Modifiers::NONE);
     f.click_track_with("b", CTRL);
     let r = row_rect(&f, "c");
-    drag_row(&mut f, "a", egui::pos2(r.center().x, r.bottom() - 4.0));
+    drag_handle(&mut f, "a", egui::pos2(r.center().x, r.bottom() - 4.0));
     assert_eq!(
         paths_of(&f, "Mix"),
         vec![files[2].clone(), files[0].clone(), files[1].clone()]
@@ -283,14 +309,14 @@ fn drag_several_selected_rows_moves_them_together() {
 }
 
 #[test]
-fn drag_carries_a_hidden_row_with_it() {
+fn drag_moves_a_row_past_a_missing_one() {
     let mut f = library();
     let mut files = real_files(&f, &["a", "c"]);
     files.insert(1, f.dir.path().join("gone.flac"));
     save_playlist(&f, "Mix", &files);
     open_playlist(&mut f, "Mix");
     let to = above(&f, "a");
-    drag_row(&mut f, "c", to);
+    drag_handle(&mut f, "c", to);
     assert_eq!(
         paths_of(&f, "Mix"),
         vec![files[2].clone(), files[0].clone(), files[1].clone()]
@@ -303,7 +329,7 @@ fn drag_then_undo_restores_the_order() {
     let mut f = library();
     let files = open_abc(&mut f);
     let to = above(&f, "a");
-    drag_row(&mut f, "c", to);
+    drag_handle(&mut f, "c", to);
     assert_eq!(
         paths_of(&f, "Mix"),
         vec![files[2].clone(), files[0].clone(), files[1].clone()]
@@ -322,7 +348,7 @@ fn drop_in_place_does_not_write() {
     let files = open_abc(&mut f);
     let before = mtime(&f, "Mix");
     let to = above(&f, "b");
-    drag_row(&mut f, "b", to);
+    drag_handle(&mut f, "b", to);
     assert_eq!(paths_of(&f, "Mix"), files);
     assert_eq!(mtime(&f, "Mix"), before);
     assert!(f.harness.query_by_label("Moved 1 track").is_none());
@@ -333,7 +359,7 @@ fn esc_cancels_a_drag() {
     let mut f = library();
     let files = open_abc(&mut f);
     let to = above(&f, "a");
-    press_and_move(&mut f, "b", to);
+    press_handle_and_move(&mut f, "b", to);
     f.harness.key_press(egui::Key::Escape);
     f.harness.run();
     pointer(&mut f, to, Some(false));
@@ -358,7 +384,7 @@ fn release_outside_the_list_cancels_a_drag() {
         .get_by_role_and_label(Role::Button, "Play playlist")
         .rect();
     let to = egui::pos2(row_rect(&f, "a").center().x, r.top() - 30.0);
-    drag_row(&mut f, "b", to);
+    drag_handle(&mut f, "b", to);
     assert_eq!(paths_of(&f, "Mix"), files);
     assert!(f.harness.query_by_label("Moved 1 track").is_none());
 }
@@ -388,7 +414,7 @@ fn drag_near_the_bottom_scrolls_the_list() {
     // Just above the floating bar: within one row of the list's visible bottom.
     let screen = f.harness.ctx.content_rect();
     let to = egui::pos2(screen.center().x, screen.bottom() - 76.0 - 10.0);
-    let start = row_rect(&f, "t00").center();
+    let start = handle(&f, "t00").center();
     pointer(&mut f, start, None);
     pointer(&mut f, start, Some(true));
     for k in 1..=4 {
@@ -434,7 +460,7 @@ fn scan_progress_tick_keeps_a_playlist_selection() {
 fn secondary_drag_does_not_reorder() {
     let mut f = library();
     let files = open_abc(&mut f);
-    let start = row_rect(&f, "b").center();
+    let start = handle(&f, "b").center();
     let to = above(&f, "a");
     let press = |f: &mut Fixture, pos: egui::Pos2, pressed: Option<bool>| {
         let events = &mut f.harness.input_mut().events;
@@ -483,4 +509,121 @@ fn undo_works_with_now_playing_open() {
     f.harness.key_press_modifiers(CTRL, egui::Key::Z);
     f.harness.run();
     assert_eq!(paths_of(&f, "Mix"), files);
+}
+
+#[test]
+fn dragging_a_row_away_from_its_handle_does_not_reorder() {
+    let mut f = library();
+    let files = open_abc(&mut f);
+    let to = above(&f, "a");
+    drag_row(&mut f, "b", to);
+    assert_eq!(paths_of(&f, "Mix"), files);
+    assert!(f.harness.query_by_label("Moved 1 track").is_none());
+}
+
+/// "Mix" holding real files a and c around a missing "gone", open; returns the paths.
+fn open_with_gone(f: &mut Fixture) -> Vec<PathBuf> {
+    let mut files = real_files(f, &["a", "c"]);
+    files.insert(1, f.dir.path().join("gone.flac"));
+    save_playlist(f, "Mix", &files);
+    open_playlist(f, "Mix");
+    files
+}
+
+#[test]
+fn a_missing_row_can_be_selected_removed_and_restored() {
+    let mut f = library();
+    let files = open_with_gone(&mut f);
+    f.click_track_with("gone, not found", Modifiers::NONE);
+    assert_eq!(playlist_selection(&f, "Mix", 3), vec![1]);
+    remove_row(&mut f, "gone, not found");
+    assert_eq!(
+        paths_of(&f, "Mix"),
+        vec![files[0].clone(), files[2].clone()]
+    );
+    f.harness
+        .get_by_role_and_label(Role::Button, "Undo")
+        .click();
+    f.harness.run();
+    assert_eq!(paths_of(&f, "Mix"), files);
+}
+
+#[test]
+fn the_row_menu_leaves_out_missing_rows() {
+    let mut f = library();
+    open_with_gone(&mut f);
+    f.right_click_track("gone, not found");
+    f.menu_item("Play from here");
+    assert!(f.last_sent().is_none(), "{:?}", f.last_sent());
+    f.right_click_track("gone, not found");
+    f.menu_item("Add to queue");
+    assert!(f.last_sent().is_none(), "{:?}", f.last_sent());
+    f.click_track_with("a", Modifiers::NONE);
+    f.click_track_with("gone, not found", CTRL);
+    f.right_click_track("a");
+    f.menu_item("Play next");
+    match f.last_sent() {
+        Some(PlayerCommand::Insert { items }) => {
+            let titles: Vec<_> = items.iter().map(|i| i.title.as_str()).collect();
+            assert_eq!(titles, ["a"]);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_missing_row_moves_by_its_handle() {
+    let mut f = library();
+    let files = open_with_gone(&mut f);
+    let label = "Move gone. Use Up and Down to move";
+    f.harness.get_by_role_and_label(Role::Button, label).focus();
+    f.harness.run();
+    f.harness.key_press(egui::Key::ArrowUp);
+    f.harness.run();
+    assert_eq!(
+        paths_of(&f, "Mix"),
+        vec![files[1].clone(), files[0].clone(), files[2].clone()]
+    );
+}
+
+#[test]
+fn up_and_down_on_a_focused_handle_move_its_row() {
+    let mut f = library();
+    let files = open_abc(&mut f);
+    let label = "Move b. Use Up and Down to move";
+    f.harness.get_by_role_and_label(Role::Button, label).focus();
+    f.harness.run();
+    f.harness.key_press(egui::Key::ArrowUp);
+    f.harness.run();
+    assert_eq!(
+        paths_of(&f, "Mix"),
+        vec![files[1].clone(), files[0].clone(), files[2].clone()]
+    );
+    f.harness.get_by_label("Moved 1 track");
+    // The handle keeps focus as its row moves, so the row can go on moving.
+    assert!(
+        f.harness
+            .get_by_role_and_label(Role::Button, label)
+            .is_focused()
+    );
+    f.harness.key_press(egui::Key::ArrowDown);
+    f.harness.run();
+    f.harness.key_press(egui::Key::ArrowDown);
+    f.harness.run();
+    assert_eq!(
+        paths_of(&f, "Mix"),
+        vec![files[0].clone(), files[2].clone(), files[1].clone()]
+    );
+    // At the end, Down does nothing.
+    f.harness.key_press(egui::Key::ArrowDown);
+    f.harness.run();
+    assert_eq!(
+        paths_of(&f, "Mix"),
+        vec![files[0].clone(), files[2].clone(), files[1].clone()]
+    );
+    assert!(
+        f.harness
+            .get_by_role_and_label(Role::Button, label)
+            .is_focused()
+    );
 }

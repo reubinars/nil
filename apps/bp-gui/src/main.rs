@@ -79,6 +79,46 @@ fn start_plugins(ctx: &egui::Context) -> PluginHost {
     )
 }
 
+/// Puts real Mica behind the window where Windows has it (ADR 0001).
+#[cfg(windows)]
+fn window_base(cc: &eframe::CreationContext) -> bp_gui::theme::WindowBase {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    match cc.window_handle().map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Win32(handle)) => bp_gui::mica::enable(handle.hwnd.get()),
+        _ => bp_gui::theme::WindowBase::Drawn,
+    }
+}
+
+#[cfg(not(windows))]
+fn window_base(_cc: &eframe::CreationContext) -> bp_gui::theme::WindowBase {
+    bp_gui::theme::WindowBase::Drawn
+}
+
+/// Whether Windows' "Animation effects" setting is on. Off, nil turns its motion off.
+#[cfg(windows)]
+fn animations_on() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+    };
+    let mut on = windows::core::BOOL(1);
+    // SAFETY: SPI_GETCLIENTAREAANIMATION writes one BOOL through the pointer.
+    let read = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some((&raw mut on).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    read.is_err() || on.as_bool()
+}
+
+#[cfg(not(windows))]
+fn animations_on() -> bool {
+    true
+}
+
 /// Registers the window with Windows' media session; presses wake the UI.
 #[cfg(windows)]
 fn start_media_session(cc: &eframe::CreationContext) -> Option<MediaSession> {
@@ -160,7 +200,10 @@ fn main() -> eframe::Result {
             .with_title("nil")
             .with_icon(std::sync::Arc::new(bp_gui::icon::app_icon()))
             // The top bar draws the title bar: window buttons, move and resize.
-            .with_decorations(false),
+            .with_decorations(false)
+            // Real Mica shows only through a transparent window. Where it is missing
+            // the drawn base is opaque, so nothing behind the window shows.
+            .with_transparent(cfg!(windows)),
         ..Default::default()
     };
     eframe::run_native(
@@ -179,7 +222,10 @@ fn main() -> eframe::Result {
                 home: home().clone(),
                 media: start_media_session(cc),
             };
-            Ok(Box::new(BpApp::new(&cc.egui_ctx, deps)))
+            let mut app = BpApp::new(&cc.egui_ctx, deps);
+            app.set_window_base(window_base(cc));
+            app.set_system_motion_off(!animations_on());
+            Ok(Box::new(app))
         }),
     )
 }

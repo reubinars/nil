@@ -4,12 +4,19 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod album_page;
 mod album_tracks;
+mod artists;
 mod bar;
 mod chrome;
 mod devices;
+mod dialogs;
+mod file_info;
+mod harnesses;
+mod home;
 mod library;
 mod media_session;
+mod menu_flyout;
 mod now_playing;
 mod playlist_rows;
 mod playlists;
@@ -18,6 +25,7 @@ mod plugin_panels;
 mod queue_rows;
 mod search;
 mod settings;
+mod toast;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -192,14 +200,30 @@ fn mix_paths(f: &Fixture) -> Vec<PathBuf> {
         .collect()
 }
 
-const ALBUM_MENU: [&str; 4] = [
+const ALBUM_MENU: [&str; 5] = [
     "Play album",
     "Add album to queue",
     "Add to playlist",
     "Go to artist",
+    "File info",
 ];
 
 const PLAYING_NOW: &str = "Playing now · changes apply next time you play it.";
+
+/// The player pill.
+fn pill(f: &Fixture) -> egui::Rect {
+    f.harness
+        .get_by_role_and_label(Role::Group, "Now playing")
+        .rect()
+}
+
+/// Whether the pill shows the line `label`.
+fn in_pill(f: &Fixture, label: &str) -> bool {
+    let pill = pill(f);
+    f.harness
+        .query_all_by_label(label)
+        .any(|n| pill.contains_rect(n.rect()))
+}
 
 fn row_rect(f: &Fixture, title: &str) -> egui::Rect {
     f.harness
@@ -225,6 +249,12 @@ fn pointer(f: &mut Fixture, pos: egui::Pos2, pressed: Option<bool>) {
 /// `to`, holding the button.
 fn press_and_move(f: &mut Fixture, title: &str, to: egui::Pos2) {
     let start = row_rect(f, title).center();
+    press_at_and_move(f, start, to);
+}
+
+/// Presses at `start` and moves, in steps past the drag threshold, to `to`, holding the
+/// button.
+fn press_at_and_move(f: &mut Fixture, start: egui::Pos2, to: egui::Pos2) {
     pointer(f, start, None);
     pointer(f, start, Some(true));
     for k in 1..=4 {
@@ -261,10 +291,10 @@ fn queue_titles(f: &Fixture) -> Vec<String> {
         .collect()
 }
 
-/// The app's notice in the Now Playing queue header (the line on its right). Only that
-/// line has `Role::Status`; the bar's notice, shown when Now Playing is closed, does not.
-fn np_notice(f: &Fixture) -> Option<String> {
+/// The newest toast's text. Toasts are the only nodes with `Role::Status`, oldest first.
+fn newest_toast(f: &Fixture) -> Option<String> {
     f.harness
-        .query_by(|n| n.role() == Role::Status)
+        .query_all_by(|n| n.role() == Role::Status)
+        .last()
         .and_then(|n| n.accesskit_node().label())
 }

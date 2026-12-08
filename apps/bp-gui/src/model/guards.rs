@@ -3,6 +3,8 @@
 
 use std::path::Path;
 
+use crate::state::size_class::EXPANDED_FROM;
+
 /// The model's files, read from disk so a new model file is guarded without
 /// being listed: `model.rs` and every file under `model/`, tests included, except
 /// these guards, which name what they forbid.
@@ -59,14 +61,22 @@ fn the_model_has_no_ui_toolkit_dependency() {
 /// What the model may use from the views besides their Data, Action and Event
 /// types: plain types and functions the views hand it. The view modules use egui,
 /// so the compiler cannot keep widget state out of the model; this list does.
-const VIEW_INTERFACE: [&str; 7] = [
+const VIEW_INTERFACE: [&str; 15] = [
+    "InfoRow",
     "MenuPlace",
     "MenuSpec",
     "MenuTarget",
+    "OutputPath",
     "PageRows",
+    "PanelLayout",
+    "PlaylistTile",
+    "PromptLayout",
+    "RowAlbum",
     "RowSelect",
+    "ToastLine",
     "TrackRow",
-    "drop_indices",
+    "TracksBlock",
+    "UpNextGroups",
 ];
 
 #[test]
@@ -175,4 +185,55 @@ fn the_models_fields_are_private() {
             "Model field is visible outside the model: {line}; give the shell Data or a method"
         );
     }
+}
+
+#[test]
+fn no_view_compares_a_width_against_the_size_class_boundary() {
+    let views = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/views");
+    for entry in std::fs::read_dir(views).expect("views folder") {
+        let path = entry.expect("view file").path();
+        let source = std::fs::read_to_string(&path).expect("view source");
+        assert!(
+            !names_the_size_class_boundary(&source),
+            "{} names the size class boundary; read `size_class` from its Data",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn the_size_class_guard_sees_the_boundary_either_side() {
+    assert!(names_the_size_class_boundary("if width >= 1008.0 {"));
+    assert!(names_the_size_class_boundary("if w < 1008. {"));
+    assert!(names_the_size_class_boundary("if w > 1007.0 {"));
+    assert!(names_the_size_class_boundary("const WIDE: f32 = 1_008.0;"));
+    assert!(!names_the_size_class_boundary("const LONG: f32 = 21008.0;"));
+    assert!(!names_the_size_class_boundary("const W: f32 = 100.8;"));
+}
+
+/// Whether `source` holds a number literal whose whole part is either side of the size
+/// class boundary: [`EXPANDED_FROM`] or the width just under it.
+fn names_the_size_class_boundary(source: &str) -> bool {
+    let mut literal = String::new();
+    let mut after_word = false;
+    for c in source.chars().chain([' ']) {
+        if c.is_ascii_digit() || (!literal.is_empty() && (c == '_' || c == '.')) {
+            if !after_word {
+                literal.push(c);
+            }
+            continue;
+        }
+        let whole: String = literal
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .replace('_', "");
+        let boundary = EXPANDED_FROM as u32;
+        if whole == (boundary - 1).to_string() || whole == boundary.to_string() {
+            return true;
+        }
+        literal.clear();
+        after_word = c.is_alphanumeric() || c == '_';
+    }
+    false
 }

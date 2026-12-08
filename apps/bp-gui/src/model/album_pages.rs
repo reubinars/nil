@@ -1,8 +1,8 @@
-//! The album grid pages (Home, Albums, an artist), the Artists page and the album page:
+//! The album grid pages (Home and Albums), the Artists page and the album page:
 //! their Data from the model's caches, what they report, and picking up a library
 //! change, which resets those caches.
 
-use crate::backend::{ScanStatus, Track};
+use crate::backend::{Album, ScanStatus, Track};
 use crate::state::nav::Page;
 use crate::views::album_page::{PageAction, PageData};
 use crate::views::albums::{AlbumGridData, TileAction};
@@ -17,6 +17,13 @@ impl Model {
     /// The album grid's Data, its albums read first if needed; `None` when the page
     /// shown is not a grid of albums.
     pub fn album_grid_data(&mut self) -> Option<AlbumGridData<'_>> {
+        let (title, device_ready) = self.prepare_grid()?;
+        Some(self.grid_data(title, device_ready))
+    }
+
+    /// Reads the grid page's albums if they are not yet read; returns its title and
+    /// whether the tile menus can play. `None` off a grid page.
+    pub(super) fn prepare_grid(&mut self) -> Option<(String, bool)> {
         let page = self.nav.current().clone();
         if !page.is_album_grid() {
             return None;
@@ -24,51 +31,51 @@ impl Model {
         if self.grid_albums.as_ref().is_none_or(|(p, _)| *p != page) {
             let albums = match page {
                 Page::Home => self.library.recently_added(RECENT_ALBUMS),
-                Page::Artist(a) => self.library.albums(Some(a)),
                 _ => self.library.albums(None),
             };
             self.grid_albums = Some((page.clone(), albums));
         }
         let title = match page {
             Page::Home => "Recently added".to_owned(),
-            Page::Artist(a) => self
-                .artist_tiles()
-                .iter()
-                .find(|t| t.id == a)
-                .map_or_else(String::new, |t| t.name.clone()),
             _ => "Albums".to_owned(),
         };
-        let device_ready = self.ready_row_menus();
-        Some(AlbumGridData {
+        Some((title, self.ready_row_menus()))
+    }
+
+    /// The grid page's Data, once [`Model::prepare_grid`] has read its albums.
+    pub(super) fn grid_data(&self, title: String, device_ready: bool) -> AlbumGridData<'_> {
+        AlbumGridData {
+            size_class: self.size_class,
             title,
-            show_count: page != Page::Home,
+            show_count: *self.nav.current() != Page::Home,
             albums: self.grid_albums.as_ref().map_or(&[][..], |(_, a)| a),
             playlists: self.menu_playlists(),
             device_ready,
-        })
+        }
     }
 
     /// The Artists page's Data, its tiles built first if needed.
     pub fn artists_data(&mut self) -> ArtistsData<'_> {
         ArtistsData {
+            size_class: self.size_class,
             tiles: self.artist_tiles(),
         }
     }
 
-    /// The album page's Data, its album and tracks read first if needed; `None` when
-    /// the page shown is not an album, or the library has no such album. `reveal` is the
+    /// The album page's Data, as [`Model::load_album_page`] read it; `None` when the
+    /// page shown is not an album, or the library has no such album. `reveal` is the
     /// row the shell scrolls into view.
     pub fn album_page_data(&mut self, reveal: Option<usize>) -> Option<PageData<'_>> {
         let Page::Album { album: id } = *self.nav.current() else {
             return None;
         };
         if self.page.as_ref().is_none_or(|(a, _)| a.id != id) {
-            let album = self.library.album(id)?;
-            self.page = Some((album, self.library.tracks(id)));
+            return None;
         }
         let device_ready = self.ready_row_menus();
         let (album, tracks) = self.page.as_ref()?;
         Some(PageData {
+            size_class: self.size_class,
             album,
             tracks,
             selection: &self.selection,
@@ -81,7 +88,31 @@ impl Model {
                 .map(|item| item.path.as_path()),
             device: self.selected_name().zip(self.selected_caps.as_ref()),
             track_errors: &self.now_playing.track_errors,
+            paused: !self.now_playing.is_playing(),
+            more: &self.more_by,
         })
+    }
+
+    /// Reads the album page shown, its tracks and More by, unless they are read already;
+    /// run by the handler and by `poll`, so the page's Data finds them.
+    pub(super) fn load_album_page(&mut self) {
+        let Page::Album { album: id } = *self.nav.current() else {
+            return;
+        };
+        if self.page.as_ref().is_some_and(|(a, _)| a.id == id) {
+            return;
+        }
+        if let Some(album) = self.library.album(id) {
+            self.more_by = self.more_by_artist(&album);
+            self.page = Some((album, self.library.tracks(id)));
+        }
+    }
+
+    /// The other albums by `album`'s artist.
+    fn more_by_artist(&self, album: &Album) -> Vec<Album> {
+        let mut more = self.library.albums(Some(album.artist_id));
+        more.retain(|a| a.id != album.id);
+        more
     }
 
     /// Applies what an album grid tile reported.
@@ -105,13 +136,20 @@ impl Model {
                     self.play_album(album, &tracks, start);
                 }
             }
+            PageAction::Tile(action) => self.tile_action(action),
+            PageAction::Shuffle => {
+                if let Some((album, tracks)) = self.page.clone() {
+                    self.shuffle_album(album, &tracks);
+                }
+            }
         }
     }
 
-    /// Releases the album page once a grid of albums is shown in its place, as the
-    /// grid's frame would: the page's art goes with it.
+    /// Releases the album page once a grid of albums or an artist page is shown in its
+    /// place, as that page's frame would: the page's art goes with it.
     pub(super) fn release_album_page(&mut self) {
-        let grid = self.nav.current().is_album_grid();
+        let page = self.nav.current();
+        let grid = page.is_album_grid() || matches!(page, Page::Artist(_));
         // The grid is drawn only with a music folder set and Now Playing closed.
         let shown = grid && !self.now_playing_open && !self.no_music_folders();
         if shown && self.page.take().is_some() {
@@ -148,6 +186,10 @@ impl Model {
             self.grid_albums = None;
             self.artists = None;
             self.search = None;
+            self.search_box.forget_suggestions();
+            if self.reload_artist_page() {
+                changed = true;
+            }
             self.forget_open_playlist();
             // Reload the open page in place; if its album vanished, `validate` went
             // to the grid, which releases the page.
@@ -163,6 +205,9 @@ impl Model {
                 }
                 *tracks = reloaded;
                 *album = fresh;
+            }
+            if let Some(more) = self.page.as_ref().map(|(a, _)| self.more_by_artist(a)) {
+                self.more_by = more;
             }
             if changed {
                 self.selection.clear();
@@ -309,6 +354,46 @@ mod tests {
         };
         let titles: Vec<&str> = items.iter().map(|i| i.title.as_str()).collect();
         assert_eq!((titles, start), (vec!["One", "Two"], 1));
+    }
+
+    #[test]
+    fn shuffle_on_the_album_page_plays_every_track_once_out_of_album_order() {
+        let album = ["One", "Two", "Three", "Four", "Five"];
+        for seed in 0..32 {
+            let mut s = setup_with(&album);
+            s.model.shuffle_seed = seed;
+            open_album(&mut s);
+            page_titles(&mut s);
+            s.act(AppAction::AlbumPage(PageAction::Shuffle));
+            let Some(PlayerCommand::Play { items, start }) = s.last_sent() else {
+                panic!("no Play sent");
+            };
+            let titles: Vec<&str> = items.iter().map(|i| i.title.as_str()).collect();
+            assert_eq!(start, 0);
+            assert_ne!(titles, album, "seed {seed} kept the album's order");
+            let mut sorted = titles.clone();
+            sorted.sort_unstable();
+            let mut expected = album.to_vec();
+            expected.sort_unstable();
+            assert_eq!(sorted, expected, "seed {seed} lost or doubled a track");
+        }
+    }
+
+    #[test]
+    fn shuffle_orders_differ_between_seeds() {
+        let album = ["One", "Two", "Three", "Four", "Five"];
+        let order = |seed| {
+            let mut s = setup_with(&album);
+            s.model.shuffle_seed = seed;
+            open_album(&mut s);
+            page_titles(&mut s);
+            s.act(AppAction::AlbumPage(PageAction::Shuffle));
+            let Some(PlayerCommand::Play { items, .. }) = s.last_sent() else {
+                panic!("no Play sent");
+            };
+            items.into_iter().map(|i| i.title).collect::<Vec<_>>()
+        };
+        assert_ne!(order(1), order(2));
     }
 
     #[test]

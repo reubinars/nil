@@ -1,4 +1,4 @@
-nil 0.1.1
+nil 0.5.0
 =========
 
 nil is a bit-perfect music player for Windows. It sends your files to your DAC
@@ -24,19 +24,24 @@ and choose "Pin to taskbar" or "Pin to Start".
 FIND YOUR WAY AROUND
 --------------------
 
-Home        Your most recently added albums (newest files first).
+The icons in the title bar lead to every page:
+
+Home        The playing album with its spectrum, then your most recently
+            added albums (newest files first).
 Albums      Every album, sorted by artist.
 Artists     Every artist; click one to see their albums.
-Search      Type in the search box to filter artists, albums and tracks.
 Playlists   Your saved playlists.
-Settings    The gear: music folders, rescanning, files nil couldn't read,
-            your DAC's capabilities, and plugins.
+Search      Type in the search box for suggestions; press Enter for every
+            matching artist, album and track.
+Settings    The gear. Audio: your DAC's capabilities and DoP. Library: music
+            folders, rescanning and files nil couldn't read. Plugins. About:
+            the version, animation and the data folder.
 
-The bar at the bottom shows what's playing. Click its cover for the
-full-window Now Playing view with the queue. The button at the bottom right
-picks the output device (DAC).
+The pill at the bottom shows what's playing. Click its cover or title for
+Now Playing; its Up next button opens the queue. The DAC button at the
+pill's right picks the output device and shows how the track reaches it.
 
-The badge next to the format tells you what reaches the DAC:
+The badge there tells you what reaches the DAC:
   Bit-perfect      the file's samples arrive unchanged.
   Not bit-perfect  the file had to be decoded to a different form first
                    (AAC files, which are lossy).
@@ -54,7 +59,7 @@ Esc or Backspace    Go back (leave an album, close Now Playing)
 Alt+Left / Right    Back / forward, like a browser
 Mouse back/forward  Back / forward
 
-The window: drag the empty part of the top bar to move it, double-click it
+The window: drag the empty part of the title bar to move it, double-click it
 to maximize, and drag any edge to resize. Only one nil runs at a time:
 starting it again brings the open window to the front.
 
@@ -71,7 +76,7 @@ can't tell nil whether a DAC decodes DoP, and one that doesn't plays it as
 hiss. Windows sometimes sees a DAC as a new device (after a driver change,
 or in another USB port); turn DoP on again there.
 A track your DAC can't play as it is (for example DSD256 on a DAC that stops
-at DSD128) is skipped with a short note in the bar; nil never converts it
+at DSD128) is skipped with a short notice; nil never converts it
 behind your back.
 
 Output uses WASAPI exclusive mode: while nil plays, it has the DAC to itself
@@ -89,9 +94,10 @@ mode). In Windows Sound settings > your device > Properties > Advanced, keep
 PLAYLISTS
 ---------
 
-The Playlists tab lists your saved playlists. Open one to Play it, add it to
-the queue (Queue), Rename it or Delete it. To save what is playing, open Now
-Playing and choose "Save queue as playlist". Playlists are ordinary .m3u8
+The Playlists page shows your saved playlists. Open one to Play or Shuffle
+it; its "..." button adds it to the queue, renames it or deletes it. To save
+what is playing, open Now Playing's Up next and choose "Save queue as
+playlist". Playlists are ordinary .m3u8
 files, so other players can read them, and nil can open playlists written by
 other players. A track whose file has gone is shown greyed out and skipped.
 
@@ -107,9 +113,9 @@ controlling playback, or saving playlists. A plugin is an ordinary program
 running as you, so those permissions limit what it can do through nil, not
 what it can do on your PC. Only switch on plugins you trust.
 
-A running plugin may add its own tab to the top bar. If a plugin crashes, nil
-restarts it a couple of times and then shows "Crashed" in Settings > Plugins,
-with the last lines it printed and a Restart button.
+A running plugin may add its own page to the title bar. If a plugin crashes,
+nil restarts it a couple of times and then shows "Crashed" in Settings >
+Plugins, with the last lines it printed and a Restart button.
 
 Plugin authors: see PLUGIN-API.md at https://github.com/reubinars/nil
 
@@ -135,9 +141,9 @@ library index and thumbnails from the old locations (%APPDATA%\bitperfect and
 folder holding nil.exe can't be written to (for example C:\Program Files),
 nil keeps its data in %APPDATA%\nil instead, and Settings says so.
 
-Settings shows where the data is and has an "Open folder" button. To reset
-nil completely, close it and delete the data folder. Your music files are
-never changed.
+Settings > About shows where the data is and has an "Open folder" button. To
+reset nil completely, close it and delete the data folder. Your music files
+are never changed.
 
 
 TROUBLESHOOTING
@@ -146,19 +152,19 @@ TROUBLESHOOTING
 No sound, or "device in use"
     Another program has the DAC in exclusive mode, or exclusive mode is
     turned off for the device (see REQUIREMENTS). Close the other program and
-    press Retry in the bar.
+    press Retry in the pill.
 
 A track is skipped
-    The bar says why: usually the DAC doesn't accept that sample rate or DSD
-    rate. Settings > Audio shows exactly what your DAC accepts. For DSD
+    The notice says why: usually the DAC doesn't accept that sample rate or
+    DSD rate. Settings > Audio shows exactly what your DAC accepts. For DSD
     tracks, check that DSD over PCM (DoP) is on there.
 
 The DAC was unplugged
     nil stops and shows an error with Retry. Plug it back in and press Retry,
-    or pick another device from the device button.
+    or pick another device from the DAC button.
 
 Some files are missing from the library
-    Settings lists the files nil couldn't read and why.
+    Settings > Library lists the files nil couldn't read and why.
 
 Anything else
     Look at the end of data\logs\bp.log, next to nil.exe.

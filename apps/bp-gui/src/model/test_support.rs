@@ -14,6 +14,7 @@ use crate::backend::mock_player::{ManualClock, MockPlayer, demo_devices};
 use crate::backend::{PlayerCommand, ScanStatus};
 use crate::model::{AppAction, Deps, DialogData, Effect, Intent, Model, Origin, UiFacts};
 use crate::playlists::{self, Entry};
+use crate::prefs::Prefs;
 use crate::state::nav::Page;
 use crate::views::context_menu::RowAction;
 use crate::views::name_dialog::DialogEvent;
@@ -61,7 +62,14 @@ impl Setup {
     }
 
     pub(super) fn names(&mut self) -> Vec<String> {
-        self.model.playlists_data().names.to_vec()
+        let data = self.model.playlists_data();
+        data.tiles.iter().map(|t| t.name.clone()).collect()
+    }
+
+    /// The texts of the toasts up, oldest first.
+    pub(super) fn toast_texts(&self) -> Vec<String> {
+        let data = self.model.toast_data();
+        data.toasts.iter().map(|t| t.text.to_owned()).collect()
     }
 
     pub(super) fn playing_now(&mut self) -> bool {
@@ -114,8 +122,7 @@ impl Setup {
     /// Takes in the player's events, as the shell does at the start of a frame.
     pub(super) fn take_events(&mut self) {
         while let Some(ev) = self.model.player.try_recv() {
-            let now = self.model.clock.now();
-            let effects = self.model.now_playing.apply(&ev, now);
+            let effects = self.model.now_playing.apply(&ev);
             self.model.apply_queue_effects(effects);
         }
     }
@@ -152,7 +159,26 @@ pub(super) fn setup_with(library: &[&str]) -> Setup {
 
 /// As [`setup_with`], with a folder picker that answers `picked`.
 pub(super) fn setup_picking(library: &[&str], picked: Option<PathBuf>) -> Setup {
+    setup_full(library, picked, |_| None)
+}
+
+/// As [`setup_with`], with the prefs `prefs` makes from the test's folder saved to
+/// `gui.toml` before the model starts; `None` = prefs are not kept.
+pub(super) fn setup_prefs(library: &[&str], prefs: impl FnOnce(&TempDir) -> Prefs) -> Setup {
+    setup_full(library, None, |dir| Some(prefs(dir)))
+}
+
+fn setup_full(
+    library: &[&str],
+    picked: Option<PathBuf>,
+    prefs: impl FnOnce(&TempDir) -> Option<Prefs>,
+) -> Setup {
     let dir = tempfile::tempdir().unwrap();
+    let prefs_path = prefs(&dir).map(|prefs| {
+        let path = dir.path().join("gui.toml");
+        prefs.save(&path).unwrap();
+        path
+    });
     let tracks = library
         .iter()
         .zip(1..)
@@ -165,7 +191,7 @@ pub(super) fn setup_picking(library: &[&str], picked: Option<PathBuf>) -> Setup 
         player: Box::new(player.clone()),
         library: library.clone(),
         clock: clock.clone(),
-        prefs_path: None,
+        prefs_path,
         playlists_dir: dir.path().join("playlists"),
         pick_folder: Box::new(move || picked.clone()),
         plugins: None,

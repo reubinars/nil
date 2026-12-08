@@ -1,5 +1,4 @@
-//! The bar: its Data from the playing track, the device and the notice, and what its
-//! controls do.
+//! The bar (the player pill): its Data from the playing track and the device, and what its controls do.
 
 use crate::backend::PlayerCommand;
 use crate::views::bar::{BarAction, BarData};
@@ -10,14 +9,11 @@ impl Model {
     /// The bar's Data.
     pub fn bar_data(&mut self) -> BarData<'_> {
         let album = self.playing_track_album();
-        let spectrum = self.now_playing.index().map(|_| self.spectrum.mini());
         BarData {
+            size_class: self.size_class,
             np: &self.now_playing,
-            now: self.clock.now(),
             album,
             device: self.selected_name(),
-            spectrum,
-            notice: self.shown_notice(),
         }
     }
 
@@ -34,7 +30,6 @@ impl Model {
                 }
             }
             BarAction::Retry => self.retry(),
-            BarAction::Undo => self.undo(),
         }
     }
 
@@ -43,15 +38,6 @@ impl Model {
         if let Some(cmd) = self.now_playing.retry_command() {
             self.send(cmd);
         }
-    }
-
-    /// The app's notice and whether it offers Undo, while it is up.
-    pub(super) fn shown_notice(&self) -> Option<(&str, bool)> {
-        let now = self.clock.now();
-        self.notice
-            .as_ref()
-            .filter(|n| n.until > now)
-            .map(|n| (n.text.as_str(), n.undo))
     }
 }
 
@@ -62,7 +48,6 @@ mod tests {
     use crate::backend::PlayerCommand;
     use crate::model::AppAction;
     use crate::model::test_support::{playing, setup};
-    use crate::state::now_playing::NOTICE_TIME;
     use crate::views::bar::BarAction;
 
     #[test]
@@ -95,14 +80,5 @@ mod tests {
         let selected = s.model.selected_name().map(str::to_owned);
         assert!(selected.is_some());
         assert_eq!(s.model.bar_data().device, selected.as_deref());
-    }
-
-    #[test]
-    fn the_bar_shows_the_notice_until_it_goes() {
-        let mut s = playing();
-        s.model.notify("Saved".into(), true);
-        assert_eq!(s.model.bar_data().notice, Some(("Saved", true)));
-        s.clock.advance(NOTICE_TIME);
-        assert_eq!(s.model.bar_data().notice, None);
     }
 }

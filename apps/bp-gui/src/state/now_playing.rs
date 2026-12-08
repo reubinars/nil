@@ -12,8 +12,6 @@ use crate::backend::{PlayerCommand, PlayerEvent, QueueItem};
 use super::play_queue::{By, Effect, PlayQueue, PreparedCommand, QueueEdit, UpcomingEdits};
 use crate::plugins::rpc::{Call, RpcError};
 
-/// How long a skip notice stays up.
-pub(crate) const NOTICE_TIME: Duration = Duration::from_secs(4);
 /// `Previous` past this position restarts the current track.
 const RESTART_AFTER: Duration = Duration::from_secs(3);
 
@@ -39,8 +37,6 @@ pub struct NowPlaying {
     pub paused: bool,
     pub badge: Badge,
     pub underruns: u64,
-    /// Text and its expiry on the player clock.
-    pub notice: Option<(String, Duration)>,
     pub fatal: Option<String>,
     pub track_errors: HashMap<PathBuf, String>,
 }
@@ -143,12 +139,13 @@ impl NowPlaying {
         self.fatal = None;
     }
 
-    /// Applies a player event received at `now` on the player clock, and says what the
-    /// app does for the play queue.
-    pub(crate) fn apply(&mut self, ev: &PlayerEvent, now: Duration) -> Vec<Effect> {
+    /// Applies a player event, and says what the app does for it: the play queue's
+    /// effects, after the notice for a skipped track.
+    pub(crate) fn apply(&mut self, ev: &PlayerEvent) -> Vec<Effect> {
         let PlayerEvent::Engine(ev) = ev else {
             return Vec::new();
         };
+        let mut skipped = None;
         match ev {
             // Idempotent: the engine re-emits this for the same track after a seek.
             Event::TrackStarted {
@@ -192,7 +189,7 @@ impl NowPlaying {
                     Some(item) => item.title.clone(),
                     None => path.display().to_string(),
                 };
-                self.notice = Some((format!("Skipped: {title} — {reason}"), now + NOTICE_TIME));
+                skipped = Some(format!("Skipped: {title} — {reason}"));
             }
             Event::Paused => self.paused = true,
             Event::Resumed => self.paused = false,
@@ -214,15 +211,11 @@ impl NowPlaying {
                 self.paused = false;
             }
         }
-        self.play_queue.apply(ev)
-    }
-
-    /// The notice, unless it has expired by `now`.
-    pub fn notice_text(&self, now: Duration) -> Option<&str> {
-        self.notice
-            .as_ref()
-            .filter(|(_, expiry)| now < *expiry)
-            .map(|(text, _)| text.as_str())
+        let mut effects = self.play_queue.apply(ev);
+        if let Some(text) = skipped {
+            effects.insert(0, Effect::Notice { text, undo: None });
+        }
+        effects
     }
 
     pub fn is_playing(&self) -> bool {
@@ -281,7 +274,7 @@ mod tests {
     fn append_after_a_fatal_error_replaces_the_queue() {
         let mut np = NowPlaying::default();
         np.prepare_command(play(3, 1));
-        np.apply(&engine(Event::Error(EngineError::NoDevice)), t(1.0));
+        np.apply(&engine(Event::Error(EngineError::NoDevice)));
         assert!(np.fatal.is_some());
         np.prepare_command(PlayerCommand::Append { items: items(2) });
         assert_eq!(np.queue().len(), 2);
@@ -334,9 +327,9 @@ mod tests {
         let mut np = NowPlaying::default();
         np.prepare_command(play(2, 0));
         assert_eq!(np.badge, Badge::Opening);
-        np.apply(&started(0, PathKind::Padded { pad_bits: 8 }), t(0.3));
+        np.apply(&started(0, PathKind::Padded { pad_bits: 8 }));
         assert_eq!(np.badge, Badge::BitPerfect);
-        np.apply(&engine(Event::QueueFinished), t(2.0));
+        np.apply(&engine(Event::QueueFinished));
         assert_eq!(np.badge, Badge::Idle);
         assert_eq!(np.index(), None);
     }
@@ -349,7 +342,7 @@ mod tests {
         if let PlayerEvent::Engine(Event::TrackStarted { playback, .. }) = &mut ev {
             playback.source.codec = bp_core::Codec::Aac;
         }
-        np.apply(&ev, t(0.3));
+        np.apply(&ev);
         assert_eq!(
             np.badge,
             Badge::NotBitPerfect {
@@ -363,7 +356,7 @@ mod tests {
         for kind in [PathKind::Native, PathKind::Dop] {
             let mut np = NowPlaying::default();
             np.prepare_command(play(1, 0));
-            np.apply(&started(0, kind), t(0.3));
+            np.apply(&started(0, kind));
             assert_eq!(np.badge, Badge::BitPerfect);
             assert!(np.is_playing());
         }
@@ -373,7 +366,7 @@ mod tests {
     fn stop_goes_idle() {
         let mut np = NowPlaying::default();
         np.prepare_command(play(2, 0));
-        np.apply(&started(0, PathKind::Native), t(0.3));
+        np.apply(&started(0, PathKind::Native));
         np.prepare_command(PlayerCommand::Stop);
         assert_eq!(np.badge, Badge::Idle);
         assert_eq!(np.index(), None);
@@ -381,29 +374,31 @@ mod tests {
     }
 
     #[test]
-    fn skip_notice_expires_after_4s() {
+    fn a_skip_asks_for_a_notice() {
         let mut np = NowPlaying::default();
         np.prepare_command(play(2, 0));
         let reason = UnsupportedReason::DopDisabled;
-        np.apply(
-            &engine(Event::TrackSkipped {
-                index: 0,
-                path: PathBuf::from("/music/0.flac"),
-                reason: reason.clone(),
-            }),
-            t(10.0),
-        );
+        let effects = np.apply(&engine(Event::TrackSkipped {
+            index: 0,
+            path: PathBuf::from("/music/0.flac"),
+            reason: reason.clone(),
+        }));
         let expected = format!("Skipped: x — {reason}");
-        assert_eq!(np.notice_text(t(13.9)), Some(expected.as_str()));
-        assert_eq!(np.notice_text(t(14.0)), None);
+        assert_eq!(
+            effects.first(),
+            Some(&Effect::Notice {
+                text: expected,
+                undo: None
+            })
+        );
     }
 
     #[test]
     fn fatal_error_then_retry() {
         let mut np = NowPlaying::default();
         np.prepare_command(play(3, 0));
-        np.apply(&started(1, PathKind::Native), t(0.3));
-        np.apply(&engine(Event::Error(EngineError::NoDevice)), t(1.0));
+        np.apply(&started(1, PathKind::Native));
+        np.apply(&engine(Event::Error(EngineError::NoDevice)));
         assert_eq!(np.fatal.as_deref(), Some("no audio device available"));
         assert_eq!(np.badge, Badge::Idle);
         assert!(!np.is_playing());
@@ -423,8 +418,8 @@ mod tests {
     fn select_device_after_fatal_keeps_retry() {
         let mut np = NowPlaying::default();
         np.prepare_command(play(3, 0));
-        np.apply(&started(1, PathKind::Native), t(0.3));
-        np.apply(&engine(Event::Error(EngineError::NoDevice)), t(1.0));
+        np.apply(&started(1, PathKind::Native));
+        np.apply(&engine(Event::Error(EngineError::NoDevice)));
         np.prepare_command(PlayerCommand::SelectDevice {
             id: bp_core::DeviceId("dac-b".into()),
         });
@@ -437,15 +432,12 @@ mod tests {
     fn track_errors_and_underruns_are_recorded() {
         let mut np = NowPlaying::default();
         np.prepare_command(play(2, 0));
-        np.apply(
-            &engine(Event::TrackError {
-                index: 0,
-                path: PathBuf::from("/music/0.flac"),
-                error: bp_core::DecodeError::Corrupt("bad frame".into()),
-            }),
-            t(1.0),
-        );
-        np.apply(&engine(Event::Underrun { total: 4 }), t(1.0));
+        np.apply(&engine(Event::TrackError {
+            index: 0,
+            path: PathBuf::from("/music/0.flac"),
+            error: bp_core::DecodeError::Corrupt("bad frame".into()),
+        }));
+        np.apply(&engine(Event::Underrun { total: 4 }));
         assert_eq!(
             np.track_errors
                 .get(&PathBuf::from("/music/0.flac"))
@@ -459,11 +451,11 @@ mod tests {
     fn pause_and_resume() {
         let mut np = NowPlaying::default();
         np.prepare_command(play(1, 0));
-        np.apply(&started(0, PathKind::Native), t(0.3));
-        np.apply(&engine(Event::Paused), t(1.0));
+        np.apply(&started(0, PathKind::Native));
+        np.apply(&engine(Event::Paused));
         assert!(np.paused);
         assert!(!np.is_playing());
-        np.apply(&engine(Event::Resumed), t(2.0));
+        np.apply(&engine(Event::Resumed));
         assert!(!np.paused);
     }
 
@@ -471,13 +463,13 @@ mod tests {
     fn stale_position_is_ignored() {
         let mut np = NowPlaying::default();
         np.prepare_command(play(2, 0));
-        np.apply(&started(0, PathKind::Native), t(0.3));
-        np.apply(&position(0, 1.0), t(1.3));
-        np.apply(&started(1, PathKind::Native), t(2.0));
+        np.apply(&started(0, PathKind::Native));
+        np.apply(&position(0, 1.0));
+        np.apply(&started(1, PathKind::Native));
         assert_eq!(np.position, Duration::ZERO);
-        np.apply(&position(0, 1.25), t(2.1));
+        np.apply(&position(0, 1.25));
         assert_eq!(np.position, Duration::ZERO);
-        np.apply(&position(1, 0.25), t(2.25));
+        np.apply(&position(1, 0.25));
         assert_eq!(np.position, t(0.25));
     }
 
@@ -485,12 +477,12 @@ mod tests {
     fn seek_restart_does_not_reset_position() {
         let mut np = NowPlaying::default();
         np.prepare_command(play(2, 0));
-        np.apply(&started(0, PathKind::Native), t(0.3));
-        np.apply(&position(0, 5.0), t(5.3));
+        np.apply(&started(0, PathKind::Native));
+        np.apply(&position(0, 5.0));
         np.prepare_command(PlayerCommand::Seek { position: t(60.0) });
         assert_eq!(np.position, t(60.0));
         assert_eq!(np.badge, Badge::Opening);
-        np.apply(&started(0, PathKind::Native), t(5.6));
+        np.apply(&started(0, PathKind::Native));
         assert_eq!(np.position, t(60.0));
         assert_eq!(np.badge, Badge::BitPerfect);
     }
@@ -499,14 +491,14 @@ mod tests {
     fn previous_past_3s_restarts_at_zero() {
         let mut np = NowPlaying::default();
         np.prepare_command(play(2, 0));
-        np.apply(&started(1, PathKind::Native), t(0.3));
-        np.apply(&position(1, 4.0), t(4.3));
+        np.apply(&started(1, PathKind::Native));
+        np.apply(&position(1, 4.0));
         np.prepare_command(PlayerCommand::Previous);
         assert_eq!(np.position, Duration::ZERO);
-        np.apply(&started(1, PathKind::Native), t(4.6));
+        np.apply(&started(1, PathKind::Native));
         assert_eq!(np.position, Duration::ZERO);
 
-        np.apply(&position(1, 2.0), t(6.6));
+        np.apply(&position(1, 2.0));
         np.prepare_command(PlayerCommand::Previous);
         assert_eq!(np.position, t(2.0));
     }
@@ -518,11 +510,11 @@ mod tests {
         };
         let mut np = NowPlaying::default();
         np.prepare_command(play(2, 0));
-        np.apply(&started(0, PathKind::Native), t(0.3));
-        np.apply(&position(0, 1.0), t(1.3));
+        np.apply(&started(0, PathKind::Native));
+        np.apply(&position(0, 1.0));
         np.prepare_command(reprobe.clone());
         assert_eq!(np.badge, Badge::Opening);
-        np.apply(&started(0, PathKind::Native), t(1.6));
+        np.apply(&started(0, PathKind::Native));
         assert_eq!(np.badge, Badge::BitPerfect);
         assert_eq!(np.position, t(1.0));
 
@@ -530,7 +522,7 @@ mod tests {
         let mut idle = NowPlaying::default();
         idle.prepare_command(reprobe.clone());
         assert_eq!(idle.badge, Badge::Idle);
-        np.apply(&engine(Event::Error(EngineError::NoDevice)), t(2.0));
+        np.apply(&engine(Event::Error(EngineError::NoDevice)));
         np.prepare_command(reprobe);
         assert_eq!(np.badge, Badge::Idle);
     }
@@ -539,7 +531,7 @@ mod tests {
     fn set_dop_while_playing_leaves_the_stream_alone() {
         let mut np = NowPlaying::default();
         np.prepare_command(play(2, 0));
-        np.apply(&started(0, PathKind::Dop), t(0.3));
+        np.apply(&started(0, PathKind::Dop));
         np.prepare_command(PlayerCommand::SetDop {
             id: bp_core::DeviceId("dac-a".into()),
             enabled: false,

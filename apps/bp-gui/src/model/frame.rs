@@ -12,6 +12,7 @@ use crate::plugins::panel::{Panel, Place};
 use crate::state::nav::Page;
 use crate::state::now_playing::Badge;
 use crate::state::play_queue::By;
+use crate::state::size_class::SizeClass;
 use crate::state::spectrum::FFT_SIZE;
 
 use super::{Effect, Model};
@@ -25,10 +26,11 @@ impl Model {
     /// Once a frame, before anything is drawn: takes in the player's events, the
     /// library's changes, the plugins' calls and panels and the media session's presses;
     /// ends gestures on queue rows that moved, closes Now Playing once the queue has
-    /// ended, releases the album page once a grid replaces it, scopes the selection and
+    /// ended, releases the album page once a grid replaces it and reads the one shown, scopes the selection and
     /// the undo to the page shown, and moves the spectrum to `now`.
     pub fn poll(&mut self, now: Instant) -> Vec<Effect> {
         self.drain_player();
+        self.remember_last_played();
         // An edit held while something was in flight is made now.
         let effects = self.now_playing.release_held();
         self.apply_queue_effects(effects);
@@ -36,11 +38,17 @@ impl Model {
         self.drain_plugins();
         self.end_queue_gestures();
         self.release_album_page();
+        self.load_album_page();
+        self.load_artist_page();
         self.close_now_playing_once_ended();
         if *self.nav.current() != self.selection_page {
             self.selection.clear();
             self.drop_undo();
             self.selection_page = self.nav.current().clone();
+            // Playlists may have changed from other pages: the tiles are read again.
+            if self.selection_page == Page::Playlists {
+                self.playlist_tiles = None;
+            }
         }
         // Opening or closing Now Playing swaps the list on screen.
         if self.now_playing_open != self.selection_np {
@@ -69,6 +77,8 @@ impl Model {
     pub fn end_frame(&mut self) -> Vec<Effect> {
         self.announce_player();
         self.publish_media();
+        // The page drawn this frame has scrolled to the new result.
+        self.result_arrived = None;
         let scanning = matches!(self.scan_status, ScanStatus::Scanning { .. });
         if self.now_playing.is_playing()
             || self.now_playing.badge == Badge::Opening
@@ -77,19 +87,21 @@ impl Model {
         {
             self.effects.push(Effect::RepaintAfter(TICK));
         }
-        // A visible notice must also disappear on time when nothing else repaints.
-        let now = self.clock.now();
-        if let Some((_, expiry)) = &self.now_playing.notice
-            && *expiry > now
-        {
-            self.effects.push(Effect::RepaintAfter(*expiry - now));
-        }
-        if let Some(n) = &self.notice
-            && n.until > now
-        {
-            self.effects.push(Effect::RepaintAfter(n.until - now));
+        // A toast must also go on time when nothing else repaints.
+        if let Some(delay) = self.next_toast_expiry() {
+            self.effects.push(Effect::RepaintAfter(delay));
         }
         std::mem::take(&mut self.effects)
+    }
+
+    /// The shell's word, once a frame before anything is drawn, on how wide the window
+    /// is, in points: the size class every view's Data carries follows it.
+    pub fn set_window_width(&mut self, width: f32) {
+        let class = SizeClass::of_width(width);
+        if class != self.size_class {
+            self.up_next = None;
+        }
+        self.size_class = class;
     }
 
     /// The shell's answer to [`Effect::MediaThumbnail`]: the album's cached thumbnail,
@@ -130,6 +142,10 @@ impl Model {
     }
 
     fn put_panel(&mut self, plugin: String, panel: Panel) {
+        let open = *self.nav.current() == Page::Plugin(plugin.clone());
+        if open && super::plugin_page::new_result(self.panels.get(&plugin), &panel) {
+            self.result_arrived = Some(plugin.clone());
+        }
         let old = self.panels.insert(plugin.clone(), panel);
         self.effects.push(Effect::SyncPanelInputs { plugin, old });
     }
@@ -156,7 +172,7 @@ impl Model {
             if matches!(ev, PlayerEvent::Engine(bp_engine::Event::QueueFinished)) {
                 self.playing_playlist = None;
             }
-            let effects = self.now_playing.apply(&ev, self.clock.now());
+            let effects = self.now_playing.apply(&ev);
             self.apply_queue_effects(effects);
         }
     }
@@ -260,10 +276,10 @@ mod tests {
     use crate::backend::{PlayerCommand, ScanStatus};
     use crate::media_session::{self, Button, MediaSession, Update};
     use crate::model::test_support::{Setup, open_album, page_titles, setup, setup_with};
+    use crate::model::toasts::TOAST_TIME;
     use crate::model::{AppAction, Effect};
     use crate::plugins::panel::Panel;
     use crate::state::nav::Page;
-    use crate::state::now_playing::NOTICE_TIME;
     use crate::views::album_page::PageAction;
     use crate::views::context_menu::{MenuAction, RowAction};
     use crate::views::playlists::PlaylistAction;
@@ -399,13 +415,13 @@ mod tests {
         s.save("Mix", &["One", "Two"]);
         s.open_playlist("Mix");
         s.row(RowAction::Menu(vec![0], MenuAction::Remove));
-        assert_eq!(s.model.end_frame(), [Effect::RepaintAfter(NOTICE_TIME)]);
+        assert_eq!(s.model.end_frame(), [Effect::RepaintAfter(TOAST_TIME)]);
         s.clock.advance(Duration::from_secs(1));
         assert_eq!(
             s.model.end_frame(),
-            [Effect::RepaintAfter(NOTICE_TIME - Duration::from_secs(1))]
+            [Effect::RepaintAfter(TOAST_TIME - Duration::from_secs(1))]
         );
-        s.clock.advance(NOTICE_TIME);
+        s.clock.advance(TOAST_TIME);
         assert_eq!(s.model.end_frame(), []);
     }
 

@@ -232,6 +232,15 @@ impl LibraryIndex {
             return FilterResult::default();
         }
         let hit = |s: &str| s.to_lowercase().contains(&q);
+        // A format term ("flac", "24/192", "dsd128") matches a track's codec or short
+        // format whole, and "dsd" every DSD rate; part of one ("fla", "19") does not, so
+        // a short query stays a title search.
+        let format_hit = |t: &Track| {
+            let short = short_format(&t.source).to_lowercase();
+            q == t.source.codec.to_string().to_lowercase()
+                || q == short
+                || (q == "dsd" && short.starts_with("dsd"))
+        };
         FilterResult {
             artists: self
                 .artists
@@ -242,14 +251,14 @@ impl LibraryIndex {
             albums: self
                 .albums
                 .iter()
-                .filter(|e| hit(&e.album.title))
+                .filter(|e| hit(&e.album.title) || e.tracks.iter().any(format_hit))
                 .map(|e| e.album.id)
                 .collect(),
             tracks: self
                 .albums
                 .iter()
                 .flat_map(|e| &e.tracks)
-                .filter(|t| hit(&t.title))
+                .filter(|t| hit(&t.title) || format_hit(t))
                 .map(|t| t.id)
                 .collect(),
         }
@@ -292,6 +301,7 @@ pub struct MemLibrary {
     status: Mutex<ScanStatus>,
     unreadable: Mutex<Vec<(PathBuf, String)>>,
     art: Mutex<HashMap<AlbumId, Vec<u8>>>,
+    sizes: Mutex<HashMap<PathBuf, u64>>,
     rescans: Mutex<usize>,
     artist_reads: Mutex<usize>,
     album_reads: Mutex<usize>,
@@ -305,6 +315,7 @@ impl MemLibrary {
             status: Mutex::new(ScanStatus::Done { unreadable: 0 }),
             unreadable: Mutex::new(Vec::new()),
             art: Mutex::new(HashMap::new()),
+            sizes: Mutex::new(HashMap::new()),
             rescans: Mutex::new(0),
             artist_reads: Mutex::new(0),
             album_reads: Mutex::new(0),
@@ -327,6 +338,11 @@ impl MemLibrary {
 
     pub fn set_art(&self, album: AlbumId, bytes: Vec<u8>) {
         self.art.lock().unwrap().insert(album, bytes);
+    }
+
+    /// Served by `file_size()`.
+    pub fn set_file_size(&self, path: PathBuf, bytes: u64) {
+        self.sizes.lock().unwrap().insert(path, bytes);
     }
 
     pub fn rescan_count(&self) -> usize {
@@ -396,6 +412,9 @@ impl LibrarySource for MemLibrary {
     }
     fn unreadable(&self) -> Vec<(PathBuf, String)> {
         self.unreadable.lock().unwrap().clone()
+    }
+    fn file_size(&self, path: &Path) -> Option<u64> {
+        self.sizes.lock().unwrap().get(path).copied()
     }
 }
 
@@ -562,6 +581,54 @@ mod tests {
         assert!(r.albums.is_empty() && r.tracks.is_empty());
         assert_eq!(idx.filter("  "), FilterResult::default());
         assert_eq!(idx.filter(""), FilterResult::default());
+    }
+
+    #[test]
+    fn filter_matches_format_terms() {
+        let mut hi = tagged("/m/Hi/1 a.flac", "A", "Hi");
+        hi.source = fmt(Codec::Flac, 24, 192_000);
+        let mut lo = tagged("/m/Lo/1 b.flac", "A", "Lo");
+        lo.source = fmt(Codec::Flac, 16, 44_100);
+        // A mixed album matches through its DSD track.
+        let mut mixed_pcm = tagged("/m/Mix/1 c.flac", "A", "Mix");
+        mixed_pcm.source = fmt(Codec::Flac, 16, 44_100);
+        let mut mixed_dsd = tagged("/m/Mix/2 d.dsf", "A", "Mix");
+        mixed_dsd.source = crate::state::support::testutil::dsd(128);
+        let idx = LibraryIndex::build(vec![hi, lo, mixed_pcm, mixed_dsd]);
+        let title = |id: AlbumId| idx.album(id).unwrap().title;
+        let r = idx.filter("24/192");
+        assert_eq!(
+            r.albums.iter().map(|&a| title(a)).collect::<Vec<_>>(),
+            ["Hi"]
+        );
+        assert_eq!(r.tracks.len(), 1);
+        let r = idx.filter("DSD");
+        assert_eq!(
+            r.albums.iter().map(|&a| title(a)).collect::<Vec<_>>(),
+            ["Mix"]
+        );
+        let tracks: Vec<_> = r
+            .tracks
+            .iter()
+            .map(|&t| idx.track(t).unwrap().title)
+            .collect();
+        assert_eq!(tracks, ["2 d"]);
+    }
+
+    #[test]
+    fn a_format_term_matches_only_whole() {
+        let mut hi = tagged("/m/Hi/1 a.flac", "A", "Hi");
+        hi.source = fmt(Codec::Flac, 24, 192_000);
+        let mut dsd = tagged("/m/Ds/2 d.dsf", "A", "Ds");
+        dsd.source = crate::state::support::testutil::dsd(128);
+        let idx = LibraryIndex::build(vec![hi, dsd]);
+        // Part of a codec or a rate is a title search, not a format one.
+        for part in ["fla", "f", "19", "24", "4"] {
+            let r = idx.filter(part);
+            assert!(r.tracks.is_empty() && r.albums.is_empty(), "{part}");
+        }
+        assert_eq!(idx.filter("flac").tracks.len(), 1);
+        assert_eq!(idx.filter("dsd128").tracks.len(), 1);
     }
 
     #[test]

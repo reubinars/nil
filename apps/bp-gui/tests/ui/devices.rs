@@ -47,6 +47,7 @@ fn select_device_after_fatal_error_keeps_retry_and_goes_idle() {
 #[test]
 fn device_list_switches_device() {
     let mut f = library();
+    tab(&mut f, "Albums");
     f.harness
         .get_by_role_and_label(Role::Button, "DAC A")
         .click();
@@ -77,6 +78,7 @@ fn device_list_switches_device() {
 #[test]
 fn device_list_has_no_table_and_links_to_settings() {
     let mut f = library();
+    tab(&mut f, "Albums");
     f.harness
         .get_by_role_and_label(Role::Button, "DAC A")
         .click();
@@ -93,6 +95,7 @@ fn device_list_has_no_table_and_links_to_settings() {
 fn saved_device_is_restored_at_startup() {
     let prefs = Prefs {
         device: Some("dac-b".into()),
+        ..Prefs::default()
     };
     let mut f = fixture_prefs(
         tracks(),
@@ -102,6 +105,7 @@ fn saved_device_is_restored_at_startup() {
         Some(prefs),
     );
     f.harness.run();
+    tab(&mut f, "Albums");
     assert_eq!(f.player.devices().1, Some(DeviceId("dac-b".into())));
     assert_eq!(
         f.player.sent(),
@@ -113,6 +117,7 @@ fn saved_device_is_restored_at_startup() {
 
     let prefs = Prefs {
         device: Some("gone".into()),
+        ..Prefs::default()
     };
     let mut f = fixture_prefs(
         tracks(),
@@ -128,6 +133,7 @@ fn saved_device_is_restored_at_startup() {
 fn dac_b_prefs() -> Prefs {
     Prefs {
         device: Some("dac-b".into()),
+        ..Prefs::default()
     }
 }
 
@@ -164,6 +170,7 @@ fn a_late_devices_changed_does_not_undo_the_users_choice() {
         Some(dac_b_prefs()),
     );
     f.harness.run();
+    tab(&mut f, "Albums");
     f.player.set_devices(demo_devices());
     f.harness.run();
     select_device(&mut f, "DAC B", "DAC A");
@@ -184,6 +191,7 @@ fn a_late_devices_changed_does_not_undo_the_users_choice() {
 #[test]
 fn esc_closes_the_device_list() {
     let mut f = library();
+    tab(&mut f, "Albums");
     f.harness
         .get_by_role_and_label(Role::Button, "DAC A")
         .click();

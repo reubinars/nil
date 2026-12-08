@@ -1,6 +1,6 @@
 //! UI preferences persisted in `gui.toml`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -10,6 +10,11 @@ use serde::{Deserialize, Serialize};
 pub struct Prefs {
     /// Last selected output device id.
     pub device: Option<String>,
+    /// The track played last, for Home's lead when nothing is playing.
+    pub last_played: Option<PathBuf>,
+    /// The Animation effects switch in Settings: `Some(true)` turns motion off,
+    /// `Some(false)` keeps it on, `None` follows Windows.
+    pub motion_off: Option<bool>,
 }
 
 impl Prefs {

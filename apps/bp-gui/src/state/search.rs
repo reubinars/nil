@@ -5,6 +5,62 @@ use crate::state::artists::ArtistTile;
 
 /// Most tracks listed for one query.
 pub const TRACK_LIMIT: usize = 50;
+/// Most artists, albums and tracks the suggestions flyout lists.
+pub const ARTIST_SUGGESTIONS: usize = 3;
+pub const ALBUM_SUGGESTIONS: usize = 3;
+pub const TRACK_SUGGESTIONS: usize = 4;
+
+/// A row of the suggestions flyout.
+#[derive(Debug, Clone)]
+pub enum Suggestion {
+    Artist(ArtistTile),
+    Album(Album),
+    /// A track, with its album.
+    Track(Track, Album),
+    /// "See all results": the results page for the query.
+    All,
+}
+
+/// The results page's tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SearchTab {
+    #[default]
+    All,
+    Tracks,
+    Albums,
+    Artists,
+}
+
+impl SearchTab {
+    pub const ALL: [SearchTab; 4] = [
+        SearchTab::All,
+        SearchTab::Tracks,
+        SearchTab::Albums,
+        SearchTab::Artists,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SearchTab::All => "All",
+            SearchTab::Tracks => "Tracks",
+            SearchTab::Albums => "Albums",
+            SearchTab::Artists => "Artists",
+        }
+    }
+}
+
+/// The flyout's rows for `r`: artists, albums and tracks, each capped, then "See all".
+pub fn suggestions(r: &SearchResults) -> Vec<Suggestion> {
+    let artists = r.artists.iter().take(ARTIST_SUGGESTIONS).cloned();
+    let albums = r.albums.iter().take(ALBUM_SUGGESTIONS).cloned();
+    let tracks = r.tracks.iter().take(TRACK_SUGGESTIONS).cloned();
+    artists
+        .map(Suggestion::Artist)
+        .chain(albums.map(Suggestion::Album))
+        .chain(tracks.map(|(t, a)| Suggestion::Track(t, a)))
+        .chain(std::iter::once(Suggestion::All))
+        .collect()
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct SearchResults {

@@ -86,11 +86,6 @@ impl Spectrum {
         &self.levels
     }
 
-    /// Each pair of bands as one bar.
-    pub fn mini(&self) -> [f32; BANDS / 2] {
-        std::array::from_fn(|i| self.levels[2 * i].max(self.levels[2 * i + 1]))
-    }
-
     /// Band levels of the last `FFT_SIZE` samples of `w`.
     fn analyse(&mut self, w: &Window) -> [f32; BANDS] {
         let tail = &w.samples[w.samples.len() - FFT_SIZE..];
@@ -195,16 +190,5 @@ mod tests {
         let mut s = Spectrum::new();
         s.update(Some(&sine(48_000, 1_000.0, 0.5, 100)), Instant::now());
         assert!(s.levels().iter().all(|&l| l == 0.0));
-    }
-
-    #[test]
-    fn mini_takes_pair_maxima() {
-        let mut s = Spectrum::new();
-        for (i, l) in s.levels.iter_mut().enumerate() {
-            *l = i as f32 / 100.0;
-        }
-        let m = s.mini();
-        assert_eq!(m[0], 0.01);
-        assert_eq!(m[23], 0.47);
     }
 }

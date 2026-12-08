@@ -42,7 +42,9 @@ fn upcoming_queue_row_menu() {
             "Play next",
             "Add to playlist",
             "Remove from queue",
-            "Go to album"
+            "Go to album",
+            "Go to artist",
+            "File info"
         ]
     );
     f.harness.key_press(egui::Key::Escape);
@@ -55,7 +57,9 @@ fn upcoming_queue_row_menu() {
             "Play from here",
             "Add to playlist",
             "Remove from queue",
-            "Go to album"
+            "Go to album",
+            "Go to artist",
+            "File info"
         ]
     );
 }
@@ -67,7 +71,13 @@ fn current_queue_row_menu_is_unchanged() {
     f.right_click_track("So What");
     assert_eq!(
         f.menu_labels(),
-        ["Play from here", "Add to playlist", "Go to album"]
+        [
+            "Play from here",
+            "Add to playlist",
+            "Go to album",
+            "Go to artist",
+            "File info"
+        ]
     );
 }
 
@@ -101,7 +111,7 @@ fn remove_from_queue_removes_the_row() {
             "Flamenco Sketches"
         ]
     );
-    assert_eq!(np_notice(&f).as_deref(), Some("Removed 1 track"));
+    assert_eq!(newest_toast(&f).as_deref(), Some("Removed 1 track"));
     f.harness.get_by_role_and_label(Role::Button, "Undo");
 }
 
@@ -123,7 +133,7 @@ fn delete_removes_selected_upcoming_rows() {
         }]
     );
     assert_eq!(queue_titles(&f), ["So What", "Freddie Freeloader"]);
-    assert_eq!(np_notice(&f).as_deref(), Some("Removed 3 tracks"));
+    assert_eq!(newest_toast(&f).as_deref(), Some("Removed 3 tracks"));
 }
 
 #[test]
@@ -161,7 +171,7 @@ fn play_next_on_a_queue_row() {
             "Flamenco Sketches"
         ]
     );
-    assert_eq!(np_notice(&f).as_deref(), Some("Playing 1 track next"));
+    assert_eq!(newest_toast(&f).as_deref(), Some("Playing 1 track next"));
 }
 
 fn clear_upcoming(f: &mut Fixture) {
@@ -186,7 +196,7 @@ fn clear_upcoming_pill_clears() {
         }]
     );
     assert_eq!(queue_titles(&f), ["So What"]);
-    assert_eq!(np_notice(&f).as_deref(), Some("Cleared 4 tracks"));
+    assert_eq!(newest_toast(&f).as_deref(), Some("Cleared 4 tracks"));
     assert!(
         f.harness
             .query_by_role_and_label(Role::Button, "Clear upcoming")
@@ -218,7 +228,7 @@ fn ctrl_z_undoes_a_queue_remove() {
         })
     );
     assert_eq!(queue_titles(&f), KIND_OF_BLUE);
-    assert!(np_notice(&f).is_none());
+    assert!(newest_toast(&f).is_none());
 }
 
 #[test]
@@ -265,7 +275,7 @@ fn undo_after_the_track_changed_is_refused() {
     f.harness.key_press_modifiers(CTRL, egui::Key::Z);
     f.harness.run();
     assert_eq!(
-        np_notice(&f).as_deref(),
+        newest_toast(&f).as_deref(),
         Some("The queue moved on. Can't undo.")
     );
     assert_eq!(f.player.sent().len(), sent);
@@ -399,7 +409,7 @@ fn drag_an_upcoming_row_moves_it() {
             "All Blues"
         ]
     );
-    assert_eq!(np_notice(&f).as_deref(), Some("Moved 1 track"));
+    assert_eq!(newest_toast(&f).as_deref(), Some("Moved 1 track"));
     f.harness.get_by_role_and_label(Role::Button, "Undo");
     // The moved row stays selected where it landed.
     assert_eq!(queue_rows(&f), vec![1]);
@@ -421,7 +431,7 @@ fn drag_above_the_current_row_lands_next() {
             "Flamenco Sketches"
         ]
     );
-    assert_eq!(np_notice(&f).as_deref(), Some("Moved 1 track"));
+    assert_eq!(newest_toast(&f).as_deref(), Some("Moved 1 track"));
     assert_eq!(queue_rows(&f), vec![1]);
 }
 
@@ -456,7 +466,7 @@ fn drag_held_behind_a_remove_lands_where_it_was_dropped() {
         queue_titles(&f),
         ["So What", "Blue in Green", "Flamenco Sketches", "All Blues"]
     );
-    assert_eq!(np_notice(&f).as_deref(), Some("Moved 1 track"));
+    assert_eq!(newest_toast(&f).as_deref(), Some("Moved 1 track"));
 }
 
 #[test]
@@ -465,11 +475,11 @@ fn add_to_playlist_row_matches_its_siblings() {
     open_now_playing(&mut f);
     f.right_click_track("Blue in Green");
     let menu = f.harness.get_all_by_role(Role::Menu).last().unwrap();
-    let rect = |label: &str| menu.get_by_role_and_label(Role::Button, label).rect();
+    let rect = |label: &str| menu.get_by_role_and_label(Role::MenuItem, label).rect();
     let sibling = rect("Play from here");
     let sub = rect("Add to playlist");
     assert_eq!(sub.height(), sibling.height());
-    assert_eq!(sub.height(), 40.0);
+    assert_eq!(sub.height(), 32.0);
     assert_eq!(sub.left(), sibling.left());
     assert_eq!(sub.width(), sibling.width());
 }

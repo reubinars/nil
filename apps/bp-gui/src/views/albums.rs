@@ -2,12 +2,13 @@
 //! empty state shown before any music folder is set.
 
 use egui::{
-    CornerRadius, FontId, Popup, Pos2, Rect, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, vec2,
+    CornerRadius, FontId, Pos2, Rect, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, vec2,
 };
 
 use crate::art::{ArtKind, ArtLoader};
 use crate::backend::{Album, AlbumId};
 use crate::fmt::format_tag;
+use crate::state::size_class::SizeClass;
 use crate::theme::BORDER_WIDTH;
 use crate::theme::{ALBUM_CAPTION_GAP, ALBUM_CAPTION_LINE_GAP, ALBUM_TAG_GAP, ALBUM_TAG_PADDING};
 use crate::theme::{
@@ -16,12 +17,14 @@ use crate::theme::{
     HEADING_GAP, TAG_RADIUS, TEXT, TEXT_2, TEXT_ON_PRIMARY, semibold,
 };
 use crate::theme::{ALBUM_TILE_GAP, ALBUM_TILE_ROW_GAP, EMPTY_LIBRARY_BUTTON_GAP};
+use crate::theme::{gap_x, gap_y, tile_size};
 use crate::views::context_menu::{self, MenuAction, MenuPlace, MenuSpec};
+use crate::views::cover_flight::{self, Landing};
 use crate::views::{count, heading, paint_art_rounded, shadow, text_at, truncated};
 
 /// Title and artist lines under the art.
-const CAPTION: f32 = 44.0;
-/// Smallest tile side; tiles grow from it to fill the row.
+pub(crate) const CAPTION: f32 = 44.0;
+/// Smallest tile side of the fixed grids; tiles grow from it to fill the row.
 pub const TILE_TARGET: f32 = 190.0;
 /// The empty page's text sits this far above the middle.
 const EMPTY_LIFT: f32 = 60.0;
@@ -33,16 +36,51 @@ const TAG_TOP: f32 = 1.0;
 /// The format tag's text, below the caption's top.
 const TAG_TEXT_TOP: f32 = TAG_TOP + ALBUM_TAG_PADDING.y;
 
-/// Tiles per row for an available width.
-pub fn columns(width: f32, tile: f32) -> usize {
-    ((width / (tile + ALBUM_TILE_GAP)).floor() as usize).max(1)
+/// A grid's tile and gap sizes.
+#[derive(Clone, Copy)]
+pub struct GridSizes {
+    /// The smallest tile side; tiles grow from it to fill the row.
+    pub tile: f32,
+    /// Space between tiles across a row.
+    pub gap_x: f32,
+    /// Space between rows.
+    pub gap_y: f32,
 }
 
-/// Columns and tile side for `width`: as many `TILE_TARGET` tiles as fit, widened so the
-/// row spans the whole width.
+impl GridSizes {
+    /// Fixed sizes, for the grids not yet fluid.
+    pub const FIXED: GridSizes = GridSizes {
+        tile: TILE_TARGET,
+        gap_x: ALBUM_TILE_GAP,
+        gap_y: ALBUM_TILE_ROW_GAP,
+    };
+
+    /// Sizes that follow a window `window_width` points wide.
+    pub fn fluid(window_width: f32) -> GridSizes {
+        GridSizes {
+            tile: tile_size(window_width),
+            gap_x: gap_x(window_width),
+            gap_y: gap_y(window_width),
+        }
+    }
+}
+
+/// Tiles per row for an available width, `gap` apart.
+pub fn columns(width: f32, tile: f32, gap: f32) -> usize {
+    ((width / (tile + gap)).floor() as usize).max(1)
+}
+
+/// Columns and tile side for `width` at the fixed sizes.
 pub fn layout(width: f32) -> (usize, f32) {
-    let cols = columns(width + ALBUM_TILE_GAP, TILE_TARGET);
-    let tile = ((width - ALBUM_TILE_GAP * (cols - 1) as f32) / cols as f32).floor();
+    layout_with(width, GridSizes::FIXED)
+}
+
+/// Columns and tile side for `width`: as many tiles of the smallest side as fit,
+/// widened so the row spans the whole width.
+pub fn layout_with(width: f32, sizes: GridSizes) -> (usize, f32) {
+    let gap = sizes.gap_x;
+    let cols = columns(width + gap, sizes.tile, gap);
+    let tile = ((width - gap * (cols - 1) as f32) / cols as f32).floor();
     (cols, tile.max(1.0))
 }
 
@@ -56,6 +94,8 @@ pub struct AlbumGridData<'a> {
     pub playlists: &'a [String],
     /// An output device is selected and present.
     pub device_ready: bool,
+    /// The window's size class.
+    pub size_class: SizeClass,
 }
 
 /// A grid page of albums: its heading and the grid, scrolled to `restore` if given.
@@ -101,15 +141,16 @@ pub(crate) fn grid<T>(
     id: &str,
     count: usize,
     caption: f32,
+    sizes: GridSizes,
     restore: Option<f32>,
     mut tile: impl FnMut(&mut Ui, usize, f32) -> Option<T>,
 ) -> (Option<T>, f32) {
     let mut clicked = None;
-    let (cols, side) = layout(ui.available_width());
+    let (cols, side) = layout_with(ui.available_width(), sizes);
     let rows = count.div_ceil(cols);
     // One empty row at the end lets the last real row scroll clear of the floating bar.
     let total_rows = if count == 0 { 0 } else { rows + 1 };
-    ui.spacing_mut().item_spacing = vec2(ALBUM_TILE_GAP, ALBUM_TILE_ROW_GAP);
+    ui.spacing_mut().item_spacing = vec2(sizes.gap_x, sizes.gap_y);
     let mut area = egui::ScrollArea::vertical()
         .id_salt(id)
         .auto_shrink([false, false]);
@@ -138,9 +179,16 @@ pub fn show(
     restore: Option<f32>,
     menu: TileMenu,
 ) -> (Option<TileAction>, f32) {
-    grid(ui, "grid", albums.len(), CAPTION, restore, |ui, i, side| {
-        tile_widget(ui, &albums[i], art, side, menu)
-    })
+    let sizes = GridSizes::fluid(ui.ctx().content_rect().width());
+    grid(
+        ui,
+        "grid",
+        albums.len(),
+        CAPTION,
+        sizes,
+        restore,
+        |ui, i, side| tile_widget(ui, &albums[i], art, side, menu),
+    )
 }
 
 /// One album tile; returns a click or a menu choice.
@@ -160,17 +208,20 @@ pub(crate) fn tile_widget(
         exclude: None,
         device_ready: menu.device_ready,
     };
-    let chosen = Popup::context_menu(&resp)
+    let chosen = context_menu::popup(&resp)
         .show(|ui| context_menu::show(ui, &spec))
         .and_then(|r| r.inner);
+    let art_rect = Rect::from_min_size(rect.min, vec2(tile, tile));
     let reported = match chosen {
         Some(action) => Some(TileAction::Menu(album.id, action)),
-        None => resp.clicked().then_some(TileAction::Open(album.id)),
+        None => resp.clicked().then(|| {
+            cover_flight::fly(ui.ctx(), Landing::AlbumPage, album.id, art_rect);
+            TileAction::Open(album.id)
+        }),
     };
     if !ui.is_rect_visible(rect) {
         return reported;
     }
-    let art_rect = Rect::from_min_size(rect.min, vec2(tile, tile));
     let state = art.texture(ui.ctx(), album.id, ArtKind::Thumb);
     {
         let p = ui.painter();
@@ -204,7 +255,12 @@ pub(crate) fn tile_widget(
         Stroke::new(BORDER_WIDTH, ALBUM_TAG_OUTLINE),
         StrokeKind::Inside,
     );
-    text_at(ui, tag_pos, tag);
+    // A child ui keeps the tag's label from moving the row's cursor into the gap.
+    text_at(
+        &mut ui.new_child(egui::UiBuilder::new().max_rect(rect)),
+        tag_pos,
+        tag,
+    );
     let text_w = (tile - tag_w - ALBUM_TAG_GAP).max(0.0);
     let title = truncated(
         ui,
@@ -281,8 +337,8 @@ mod tests {
 
     #[test]
     fn columns_fill_width_with_at_least_one() {
-        assert_eq!(columns(1000.0, 160.0), 5);
-        assert_eq!(columns(100.0, 160.0), 1);
-        assert_eq!(columns(180.0 * 3.0, 160.0), 3);
+        assert_eq!(columns(1000.0, 160.0, 20.0), 5);
+        assert_eq!(columns(100.0, 160.0, 20.0), 1);
+        assert_eq!(columns(180.0 * 3.0, 160.0, 20.0), 3);
     }
 }

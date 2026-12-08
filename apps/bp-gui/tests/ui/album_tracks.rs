@@ -40,7 +40,8 @@ fn album_track_right_click_shows_the_track_menu() {
             "Play next",
             "Add to queue",
             "Add to playlist",
-            "Go to artist"
+            "Go to artist",
+            "File info"
         ]
     );
     assert_eq!(album_selection(&f, "Kind of Blue"), vec![2]);

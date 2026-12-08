@@ -106,6 +106,98 @@ fn settings_output_dropdown_selects_device() {
     f.harness.get_by_label("192");
 }
 
+/// Whether the side nav shows `category` as the current one.
+fn current_category(f: &Fixture, category: &str) -> bool {
+    f.harness
+        .get_by_role_and_label(Role::Tab, category)
+        .accesskit_node()
+        .toggled()
+        == Some(egui::accesskit::Toggled::True)
+}
+
+#[test]
+fn the_side_nav_switches_categories_by_click() {
+    let mut f = library();
+    open_settings(&mut f);
+    assert!(current_category(&f, "Audio"));
+    f.harness.get_by_label("Output device");
+    f.harness
+        .get_by_role_and_label(Role::Tab, "Library")
+        .click();
+    f.harness.run();
+    assert!(current_category(&f, "Library"));
+    f.harness.get_by_role_and_label(Role::Heading, "Library");
+    f.harness.get_by_label("Add folder…");
+    assert!(f.harness.query_by_label("Output device").is_none());
+    f.harness
+        .get_by_role_and_label(Role::Tab, "Plugins")
+        .click();
+    f.harness.run();
+    f.harness.get_by_role_and_label(Role::Link, "Plugin API");
+    f.harness.get_by_role_and_label(Role::Tab, "About").click();
+    f.harness.run();
+    f.harness
+        .get_by_label(&format!("nil {}", env!("CARGO_PKG_VERSION")));
+}
+
+#[test]
+fn up_and_down_on_the_side_nav_move_between_categories() {
+    let mut f = library();
+    open_settings(&mut f);
+    f.harness.get_by_role_and_label(Role::Tab, "Audio").focus();
+    f.harness.run();
+    f.harness.key_press(egui::Key::ArrowDown);
+    f.harness.run();
+    assert!(current_category(&f, "Library"));
+    assert!(
+        f.harness
+            .get_by_role_and_label(Role::Tab, "Library")
+            .is_focused()
+    );
+    f.harness.key_press(egui::Key::ArrowDown);
+    f.harness.run();
+    assert!(current_category(&f, "Plugins"));
+    f.harness.key_press(egui::Key::ArrowUp);
+    f.harness.run();
+    f.harness.key_press(egui::Key::ArrowUp);
+    f.harness.run();
+    assert!(current_category(&f, "Audio"));
+    // Up from the first wraps to the last.
+    f.harness.key_press(egui::Key::ArrowUp);
+    f.harness.run();
+    assert!(current_category(&f, "About"));
+}
+
+#[test]
+fn at_medium_the_side_nav_keeps_its_labels_for_screen_readers() {
+    let mut f = fixture_sized(tracks(), egui::vec2(640.0, 900.0), false);
+    open_settings(&mut f);
+    f.harness
+        .get_by_role_and_label(Role::Tab, "Plugins")
+        .click();
+    f.harness.run();
+    assert!(current_category(&f, "Plugins"));
+}
+
+#[test]
+fn turning_animation_effects_off_in_about_turns_motion_off() {
+    let mut f = library();
+    open_settings_at(&mut f, "About");
+    assert!(!bp_gui::theme::motion_off(&f.harness.ctx));
+    let switch = f.harness.get_by_label("Animation effects");
+    assert_eq!(
+        switch.accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+    switch.click();
+    f.harness.run();
+    assert!(bp_gui::theme::motion_off(&f.harness.ctx));
+    assert_eq!(f.harness.state().prefs().motion_off, Some(true));
+    f.harness.get_by_label("Animation effects").click();
+    f.harness.run();
+    assert!(!bp_gui::theme::motion_off(&f.harness.ctx));
+}
+
 // Settings page through the shell: the Library card drawn from the model's Data, and
 // its buttons sent to the model.
 
@@ -114,7 +206,7 @@ fn settings_output_dropdown_selects_device() {
 fn settings_fixture(folders: Vec<PathBuf>, picked: Option<PathBuf>) -> Fixture {
     let mut f = fixture_with(Vec::new(), folders, picked);
     f.harness.run();
-    open_settings(&mut f);
+    open_settings_at(&mut f, "Library");
     f
 }
 
@@ -129,6 +221,9 @@ fn no_devices() -> bp_gui::views::settings::SettingsData<'static> {
         plugins: &[],
         plugin_error: None,
         plugin_panels: &NO_PANELS,
+        size_class: bp_gui::state::size_class::SizeClass::Expanded,
+        category: bp_gui::state::settings_category::SettingsCategory::Audio,
+        motion_off: false,
     }
 }
 
@@ -137,7 +232,7 @@ static NO_PANELS: std::collections::BTreeMap<String, bp_gui::plugins::panel::Pan
 
 /// A harness with the app's theme, whose fonts the views name.
 fn themed() -> egui_kittest::HarnessBuilder {
-    Harness::builder().with_context_setup(bp_gui::theme::apply)
+    harness().with_context_setup(bp_gui::theme::apply)
 }
 
 #[test]
@@ -149,7 +244,6 @@ fn settings_lists_missing_folder() {
     f.harness.get_by_label(&dir.path().display().to_string());
     assert_eq!(f.harness.get_all_by_label("(missing)").count(), 1);
     assert_eq!(f.harness.get_all_by_label("Remove").count(), 2);
-    f.harness.get_by_label_contains("bitperfect ");
 }
 
 #[test]
@@ -243,12 +337,19 @@ fn settings_scanning_repaints_within_250ms() {
 }
 
 /// A tall window, so every Settings card is on screen.
-fn tall() -> egui::Vec2 {
+pub(crate) fn tall() -> egui::Vec2 {
     egui::vec2(1280.0, 2600.0)
 }
 
-fn open_settings(f: &mut Fixture) {
+pub(crate) fn open_settings(f: &mut Fixture) {
     f.harness.get_by_label("Settings").click();
+    f.harness.run();
+}
+
+/// Opens Settings at `category` of its side nav.
+pub(crate) fn open_settings_at(f: &mut Fixture, category: &str) {
+    open_settings(f);
+    f.harness.get_by_role_and_label(Role::Tab, category).click();
     f.harness.run();
 }
 
@@ -258,6 +359,7 @@ fn settings_shows_the_data_folder_and_fallback_note() {
     let data = bp_gui::views::settings::SettingsData {
         home: Path::new("/home/me/nil"),
         home_note: Some(note),
+        category: bp_gui::state::settings_category::SettingsCategory::About,
         ..no_devices()
     };
     let library = bp_gui::views::settings::LibraryData {
@@ -279,7 +381,7 @@ fn settings_shows_the_data_folder_and_fallback_note() {
 #[test]
 fn open_folder_asks_to_open_the_data_folder() {
     let mut f = fixture_sized(tracks(), tall(), false);
-    open_settings(&mut f);
+    open_settings_at(&mut f, "About");
     f.harness.get_by_label("Open folder").click();
     f.harness.run();
     assert_eq!(
@@ -337,7 +439,7 @@ fn plugins_section_shows_the_warning_and_each_status() {
             ],
         ),
     ]);
-    open_settings(&mut f);
+    open_settings_at(&mut f, "Plugins");
     f.harness.get_by_label(
         "A plugin is an ordinary program running as you. Permissions limit what it can do \
          through nil, not what it can do on your PC.",
@@ -368,7 +470,7 @@ fn settings_with_panel(elements: Option<serde_json::Value>) -> Fixture {
         .set_plugin_infos(vec![info("dj", Status::Running, on, vec![])]);
     let panel = elements.map(|e| panel_of(serde_json::json!({ "elements": e })));
     f.harness.state_mut().set_settings_panel("dj".into(), panel);
-    open_settings(&mut f);
+    open_settings_at(&mut f, "Plugins");
     f
 }
 
@@ -406,8 +508,8 @@ fn settings_entry_without_a_panel_is_unchanged() {
     let f = settings_with_panel(None);
     f.harness.get_by_label("Restart");
     f.harness.get_by_label("Open log");
-    // The data folder's button and the plugin's.
-    assert_eq!(f.harness.get_all_by_label("Open folder").count(), 2);
+    // The plugin's; the data folder's is in About.
+    assert_eq!(f.harness.get_all_by_label("Open folder").count(), 1);
     assert!(f.harness.query_by_label("2,890 tracks indexed").is_none());
 }
 
@@ -415,7 +517,7 @@ fn settings_entry_without_a_panel_is_unchanged() {
 fn turning_a_plugin_on_asks_for_its_permissions() {
     let mut f = fixture_with_plugin_sized(&[], tall());
     let toml = f.dir.path().join("data").join("plugins.toml");
-    open_settings(&mut f);
+    open_settings_at(&mut f, "Plugins");
     let switch = || format!("Enable {PLUGIN}");
     // Turning it off needs no question.
     f.harness.get_by_label(&switch()).click();
@@ -467,7 +569,7 @@ fn restart_and_open_actions_are_recorded_without_a_host() {
         Consent::default(),
         vec![],
     )]);
-    open_settings(&mut f);
+    open_settings_at(&mut f, "Plugins");
     f.harness.get_by_label("Restart").click();
     f.harness.run();
     f.harness.get_by_label("Open log").click();
@@ -503,7 +605,7 @@ fn crashed_plugin_shows_its_stderr_tail() {
     crashed.stderr_tail = vec!["Traceback (most recent call last):".into(), "boom".into()];
     let mut f = fixture_sized(tracks(), tall(), false);
     f.harness.state_mut().set_plugin_infos(vec![crashed]);
-    open_settings(&mut f);
+    open_settings_at(&mut f, "Plugins");
     f.harness.get_by_label("Crashed: exited with code 1");
     f.harness
         .get_by_label_contains("Traceback (most recent call last):");
@@ -522,7 +624,7 @@ fn grown_permissions_show_the_switch_off_and_ask_for_the_new_ones() {
         },
         vec![Permission::Playback, Permission::Library],
     )]);
-    open_settings(&mut f);
+    open_settings_at(&mut f, "Plugins");
     let switch = f.harness.get_by_label("Enable grown");
     assert_eq!(
         switch.accesskit_node().toggled(),
@@ -555,7 +657,7 @@ fn a_confirmation_is_dropped_when_its_plugin_vanishes_or_cannot_load() {
     ] {
         let mut f = fixture_sized(tracks(), tall(), false);
         f.harness.state_mut().set_plugin_infos(vec![off()]);
-        open_settings(&mut f);
+        open_settings_at(&mut f, "Plugins");
         f.harness.get_by_label("Enable dj").click();
         f.harness.run();
         f.harness.get_by_label("Turn on dj?");
@@ -577,7 +679,7 @@ fn a_switch_change_that_cannot_be_saved_shows_on_the_row() {
     let toml = f.dir.path().join("data").join("plugins.toml");
     std::fs::remove_file(&toml).unwrap();
     std::fs::create_dir_all(toml.join("x")).unwrap();
-    open_settings(&mut f);
+    open_settings_at(&mut f, "Plugins");
     f.harness.get_by_label(&format!("Enable {PLUGIN}")).click();
     f.harness.run();
     f.harness.get_by_label_contains("Couldn't save the change");

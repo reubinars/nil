@@ -3,25 +3,33 @@
 
 use std::path::PathBuf;
 
+use egui::containers::menu::{MenuConfig, MenuState, SubMenu, SubMenuButton};
 use egui::{
-    Align2, CornerRadius, Event, FontId, Key, Popup, Pos2, Rect, Response, Role, Sense,
-    SetOpenCommand, Stroke, Ui, Vec2, WidgetInfo, vec2,
+    Color32, CornerRadius, Event, FontId, Key, Popup, Pos2, Rect, Response, Role, Sense,
+    SetOpenCommand, Stroke, StrokeKind, Style, Ui, Vec2, WidgetInfo, vec2,
 };
 
 use crate::backend::AlbumId;
 use crate::state::selection::{Click, ListId, Selection};
-use crate::theme::RULE_WIDTH;
 use crate::theme::{
-    BORDER, CONTEXT_MENU_ITEM_SIZE, HOVER, MENU_ROW_RADIUS, MENU_ROW_SPACING, TEXT, TEXT_2, TEXT_3,
+    BORDER_WIDTH, CONTEXT_MENU_ITEM_SIZE, DISABLED, HOVER, MENU_ROW_RADIUS, PRESSED, RULE_WIDTH,
+    SHADOW_FLYOUT, STROKE, SURFACE_RADIUS, TEXT, TEXT_2,
 };
-use crate::theme::{MENU_ROW_PADDING, MENU_SEPARATOR_HEIGHT, MENU_SEPARATOR_INSET};
-use crate::views::device_list::{ROW_HEIGHT, WIDTH};
+use crate::theme::{
+    DIALOG_STROKE, FLYOUT, FLYOUT_ITEM_HEIGHT, FLYOUT_ITEM_INSET, FLYOUT_ITEM_PADDING,
+    FLYOUT_MARGIN, FLYOUT_MAX_W, FLYOUT_MIN_W, FLYOUT_SEPARATOR_GAP, FLYOUT_SUBMENU_GAP,
+    FOCUS_RING, FOCUS_RING_WIDTH, MORE_BUTTON_SIZE, paint_focus_ring,
+};
+use crate::views::truncated;
 
 const NO_DEVICE: &str = "No output device. Turn on or connect your DAC.";
 /// The box a submenu's arrow is drawn in, and its centre's distance from the row's
 /// right edge.
 const ARROW_SIDE: f32 = 14.0;
 const ARROW_INSET: f32 = 16.0;
+/// The "…" button's three dots: their radius and the distance between their centres.
+const MORE_DOT_RADIUS: f32 = 1.5;
+const MORE_DOT_PITCH: f32 = 5.0;
 
 /// What a menu choice acts on.
 pub enum MenuTarget {
@@ -54,6 +62,7 @@ pub enum MenuAction {
     Remove,
     GoToAlbum,
     GoToArtist,
+    FileInfo,
 }
 
 #[derive(Clone, Copy)]
@@ -105,6 +114,7 @@ pub fn items(spec: &MenuSpec) -> Vec<Item> {
     let submenu = Item::new("Add to playlist", None);
     let go_album = Item::new("Go to album", Some(MenuAction::GoToAlbum));
     let go_artist = Item::new("Go to artist", Some(MenuAction::GoToArtist));
+    let info = || Item::new("File info", Some(MenuAction::FileInfo));
     let mut v = Vec::new();
     match spec.place {
         MenuPlace::Track { search } => {
@@ -117,6 +127,7 @@ pub fn items(spec: &MenuSpec) -> Vec<Item> {
                     v.push(go_album);
                 }
                 v.push(go_artist);
+                v.push(info());
             }
         }
         MenuPlace::Album => {
@@ -124,6 +135,7 @@ pub fn items(spec: &MenuSpec) -> Vec<Item> {
             v.push(Item::device("Add album to queue", MenuAction::Queue, ready));
             v.push(submenu);
             v.push(go_artist);
+            v.push(info());
         }
         MenuPlace::PlaylistRow => {
             v.push(Item::device("Play from here", MenuAction::Play, ready));
@@ -136,6 +148,9 @@ pub fn items(spec: &MenuSpec) -> Vec<Item> {
                 format!("Remove {} tracks", spec.count)
             };
             v.push(Item::new(&remove, Some(MenuAction::Remove)));
+            if one {
+                v.push(info());
+            }
         }
         MenuPlace::QueueRow {
             upcoming,
@@ -157,6 +172,8 @@ pub fn items(spec: &MenuSpec) -> Vec<Item> {
             }
             if one {
                 v.push(go_album);
+                v.push(go_artist);
+                v.push(info());
             }
         }
     }
@@ -175,30 +192,75 @@ pub fn submenu_items(spec: &MenuSpec) -> Vec<Item> {
     v
 }
 
+/// The Fluent flyout over egui's menu style: its fill, corners, outline and shadow.
+/// Every menu and submenu takes it.
+pub fn flyout_style(style: &mut Style) {
+    egui::containers::menu::menu_style(style);
+    style.spacing.menu_margin = FLYOUT_MARGIN;
+    style.visuals.menu_corner_radius = CornerRadius::same(SURFACE_RADIUS);
+    style.visuals.window_fill = FLYOUT;
+    style.visuals.window_stroke = Stroke::new(BORDER_WIDTH, DIALOG_STROKE);
+    style.visuals.popup_shadow = SHADOW_FLYOUT;
+}
+
+/// The menu flyout that `response`'s right-click opens.
+pub fn popup(response: &Response) -> Popup<'_> {
+    Popup::context_menu(response).style(flyout_style)
+}
+
 /// Draws the items inside an open menu `ui`; the choice, if one was made.
 pub fn show(ui: &mut Ui, spec: &MenuSpec) -> Option<MenuAction> {
+    show_focused(ui, spec, false)
+}
+
+/// [`show`], with the first item taking focus when `focus_first`: the menu was just
+/// opened from the keyboard.
+fn show_focused(ui: &mut Ui, spec: &MenuSpec, focus_first: bool) -> Option<MenuAction> {
+    // Esc with the submenu open closes only the submenu, back on its item.
+    let submenu_open = MenuState::from_ui(ui, |s, _| s.open_item.is_some());
+    let close_submenu =
+        submenu_open && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
+    if close_submenu {
+        MenuState::from_ui(ui, |s, _| s.open_item = None);
+    }
+
+    let items = items(spec);
+    let subs = submenu_items(spec);
+    let width = menu_width(ui, items.iter());
+    let sub_width = menu_width(ui, subs.iter());
     let mut chosen = None;
-    ui.set_width(WIDTH);
-    ui.spacing_mut().item_spacing.y = MENU_ROW_SPACING;
-    for item in items(spec) {
+    ui.set_width(width);
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let mut first = true;
+    for item in &items {
+        let resp = item_row(ui, item, width, item.action.is_none());
+        if focus_first && first && item.enabled {
+            resp.request_focus();
+            first = false;
+        }
         match item.action.clone() {
             Some(action) => {
-                if item_row(ui, &item, false).clicked() && item.enabled {
+                if resp.clicked() && item.enabled {
                     chosen = Some(action);
                 }
             }
             None => {
-                let row = item_row(ui, &item, true);
-                let sub = egui::containers::menu::SubMenu::new().show(ui, &row, |ui| {
-                    ui.set_width(WIDTH);
-                    ui.spacing_mut().item_spacing.y = MENU_ROW_SPACING;
+                if close_submenu {
+                    resp.request_focus();
+                }
+                let config = MenuConfig::new()
+                    .style(flyout_style)
+                    .submenu_gap(FLYOUT_SUBMENU_GAP);
+                let sub = SubMenu::new().config(config).show(ui, &resp, |ui| {
+                    ui.set_width(sub_width);
+                    ui.spacing_mut().item_spacing.y = 0.0;
                     let mut picked = None;
-                    for (i, sub) in submenu_items(spec).into_iter().enumerate() {
-                        if item_row(ui, &sub, false).clicked() {
-                            picked = sub.action;
+                    for (i, sub) in subs.iter().enumerate() {
+                        if item_row(ui, sub, sub_width, false).clicked() {
+                            picked = sub.action.clone();
                         }
                         if i == 0 {
-                            separator(ui);
+                            separator(ui, sub_width);
                         }
                     }
                     picked
@@ -213,52 +275,103 @@ pub fn show(ui: &mut Ui, spec: &MenuSpec) -> Option<MenuAction> {
     chosen
 }
 
-fn separator(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(vec2(WIDTH, MENU_SEPARATOR_HEIGHT), Sense::hover());
+/// Draws `labels` as the items of an open menu `ui`, all enabled; the index of the one
+/// chosen, if any.
+pub(crate) fn plain(ui: &mut Ui, labels: &[&str]) -> Option<usize> {
+    let items: Vec<Item> = labels.iter().map(|l| Item::new(l, None)).collect();
+    let width = menu_width(ui, items.iter());
+    ui.set_width(width);
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let mut chosen = None;
+    for (i, item) in items.iter().enumerate() {
+        if item_row(ui, item, width, false).clicked() {
+            chosen = Some(i);
+        }
+    }
+    chosen
+}
+
+/// The menu's width: its widest label, held between the flyout's narrowest and widest.
+fn menu_width<'a>(ui: &Ui, items: impl Iterator<Item = &'a Item>) -> f32 {
+    let font = FontId::proportional(CONTEXT_MENU_ITEM_SIZE);
+    let widest = items
+        .map(|i| {
+            ui.painter()
+                .layout_no_wrap(i.label.clone(), font.clone(), TEXT)
+                .size()
+                .x
+        })
+        .fold(0.0, f32::max);
+    let chrome = 2.0 * (FLYOUT_ITEM_INSET + FLYOUT_ITEM_PADDING) + ARROW_INSET + ARROW_SIDE;
+    (widest + chrome).clamp(FLYOUT_MIN_W, FLYOUT_MAX_W)
+}
+
+fn separator(ui: &mut Ui, width: f32) {
+    let height = 2.0 * FLYOUT_SEPARATOR_GAP + RULE_WIDTH;
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     ui.painter().hline(
-        rect.x_range().shrink(MENU_SEPARATOR_INSET),
+        rect.x_range(),
         rect.center().y,
-        Stroke::new(RULE_WIDTH, BORDER),
+        Stroke::new(RULE_WIDTH, STROKE),
     );
 }
 
-fn item_row(ui: &mut Ui, item: &Item, arrow: bool) -> Response {
+fn item_row(ui: &mut Ui, item: &Item, width: f32, arrow: bool) -> Response {
     let sense = if item.enabled {
         Sense::click()
     } else {
         Sense::hover()
     };
-    let (rect, resp) = ui.allocate_exact_size(vec2(WIDTH, ROW_HEIGHT), sense);
+    let (full, resp) = ui.allocate_exact_size(vec2(width, FLYOUT_ITEM_HEIGHT), sense);
+    let rect = full.shrink2(vec2(FLYOUT_ITEM_INSET, 0.0));
     let enabled = item.enabled;
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, &item.label));
-    if item.enabled && resp.hovered() {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(MENU_ROW_RADIUS), HOVER);
+    resp.widget_info(|| WidgetInfo::labeled(Role::MenuItem, enabled, &item.label));
+    let radius = CornerRadius::same(MENU_ROW_RADIUS);
+    let p = ui.painter();
+    if enabled {
+        let fill = if resp.is_pointer_button_down_on() {
+            Some(PRESSED)
+        } else if resp.hovered() || resp.has_focus() {
+            Some(HOVER)
+        } else {
+            None
+        };
+        if let Some(fill) = fill {
+            p.rect_filled(rect, radius, fill);
+        }
+        if resp.has_focus() {
+            p.rect_stroke(
+                rect,
+                radius,
+                Stroke::new(FOCUS_RING_WIDTH, FOCUS_RING),
+                StrokeKind::Inside,
+            );
+        }
     }
-    let color = if !item.enabled {
-        TEXT_3
-    } else if resp.hovered() {
-        TEXT
-    } else {
-        TEXT_2
-    };
-    ui.painter().text(
-        Pos2::new(rect.left() + MENU_ROW_PADDING, rect.center().y),
-        Align2::LEFT_CENTER,
+    let color = if enabled { TEXT } else { DISABLED };
+    let room = rect.width() - 2.0 * FLYOUT_ITEM_PADDING - if arrow { ARROW_INSET } else { 0.0 };
+    let galley = truncated(
+        ui,
         &item.label,
         FontId::proportional(CONTEXT_MENU_ITEM_SIZE),
         color,
+        room.max(0.0),
+    );
+    ui.painter().galley(
+        Pos2::new(
+            rect.left() + FLYOUT_ITEM_PADDING,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        color,
     );
     if arrow {
-        // The bundled font has no ▸, so draw the triangle.
+        // The bundled font has no chevron, so draw the triangle.
         let at = Rect::from_center_size(
             Pos2::new(rect.right() - ARROW_INSET, rect.center().y),
             Vec2::splat(ARROW_SIDE),
         );
-        ui.painter()
-            .add(egui::containers::menu::SubMenuButton::arrow_shape(
-                at, color,
-            ));
+        ui.painter().add(SubMenuButton::arrow_shape(at, color));
     }
     match item.hover {
         Some(text) => resp.on_hover_text(text),
@@ -279,18 +392,34 @@ pub enum RowAction {
     },
 }
 
+/// A row as [`row`] takes it: its response, its title, and where its "…" More options
+/// button ends on the right.
+pub struct RowWidget<'a> {
+    pub response: &'a Response,
+    pub title: &'a str,
+    /// The x of the button's right edge: left of the row's trailing columns.
+    pub more_right: f32,
+}
+
+/// The row is hovered, the pointer over its "…" button included.
+pub fn row_hovered(ui: &Ui, response: &Response) -> bool {
+    response.hovered() || ui.rect_contains_pointer(response.rect)
+}
+
 /// Wires one row's response: primary click selects, double-click or Enter while focused
 /// activates, secondary click reports `Secondary` (the app calls `Selection::secondary`),
-/// Shift+F10 or the Menu key while focused opens the menu, and a menu choice is returned
-/// with the rows it acts on. `spec.count` is filled in here.
+/// Shift+F10 or the Menu key while focused, or its "…" button, opens the menu, and a menu
+/// choice is returned with the rows it acts on. `spec.count` is filled in here.
 pub fn row(
-    response: &Response,
+    ui: &mut Ui,
+    widget: RowWidget<'_>,
     list: &ListId,
     shown: &[usize],
     row: usize,
     selection: &Selection,
     mut spec: MenuSpec,
 ) -> Option<RowAction> {
+    let response = widget.response;
     let target = selection.target(list, shown, row);
     spec.count = target.len();
 
@@ -309,25 +438,33 @@ pub fn row(
                 }),
         )
     });
-    let keyboard_menu = response.has_focus() && menu_key;
-    // A menu opened from the keyboard sits below the row, not at the pointer; the
-    // spot is kept for as long as that menu stays open.
     let ctx = &response.ctx;
     let popup_id = Popup::default_response_id(response);
+    let more = more_button(ui, &widget, Popup::is_id_open(ctx, popup_id));
+    // Enter or Space on the focused button: the menu opens on its first item.
+    let more_key = more.clicked() && more.has_focus() && keyboard_click(ui);
+    let keyboard_menu = response.has_focus() && menu_key;
+    // A menu opened from the keyboard sits below the row, and one from the "…" button
+    // below the button, not at the pointer; the spot is kept for as long as that menu
+    // stays open.
     let anchor_id = popup_id.with("keyboard_anchor");
     if keyboard_menu {
         ctx.data_mut(|d| d.insert_temp(anchor_id, response.rect.left_bottom()));
+    } else if more.clicked() {
+        ctx.data_mut(|d| d.insert_temp(anchor_id, more.rect.left_bottom()));
     } else if response.secondary_clicked() {
         ctx.data_mut(|d| d.remove::<Pos2>(anchor_id));
     }
-    let mut popup = Popup::context_menu(response);
-    if keyboard_menu {
+    let mut popup = popup(response);
+    if keyboard_menu || more.clicked() {
         popup = popup.open_memory(SetOpenCommand::Bool(true));
     }
     if let Some(pos) = ctx.data(|d| d.get_temp::<Pos2>(anchor_id)) {
         popup = popup.anchor(pos);
     }
-    let chosen = popup.show(|ui| show(ui, &spec)).and_then(|r| r.inner);
+    let chosen = popup
+        .show(|ui| show_focused(ui, &spec, keyboard_menu || more_key))
+        .and_then(|r| r.inner);
     if !Popup::is_id_open(ctx, popup_id) {
         ctx.data_mut(|d| d.remove::<Pos2>(anchor_id));
     }
@@ -337,7 +474,7 @@ pub fn row(
 
     if response.double_clicked() || (response.has_focus() && enter) {
         Some(RowAction::Activate(row))
-    } else if response.secondary_clicked() || keyboard_menu {
+    } else if response.secondary_clicked() || keyboard_menu || more.clicked() {
         Some(RowAction::Secondary(row))
     } else if response.clicked() {
         Some(RowAction::Select(
@@ -346,6 +483,53 @@ pub fn row(
         ))
     } else {
         None
+    }
+}
+
+/// Enter or Space was pressed this pass: what clicks a focused button.
+fn keyboard_click(ui: &Ui) -> bool {
+    ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Space))
+}
+
+/// The row's "…" More options button, shown while the row is hovered, the button has
+/// focus or the row's menu is `open`.
+fn more_button(ui: &mut Ui, widget: &RowWidget<'_>, open: bool) -> Response {
+    let row = widget.response.rect;
+    let rect = Rect::from_center_size(
+        Pos2::new(widget.more_right - MORE_BUTTON_SIZE / 2.0, row.center().y),
+        Vec2::splat(MORE_BUTTON_SIZE),
+    );
+    let resp = ui.interact(rect, widget.response.id.with("more"), Sense::click());
+    resp.widget_info(|| {
+        WidgetInfo::labeled(
+            Role::Button,
+            true,
+            format!("More options for {}", widget.title),
+        )
+    });
+    let shown = open || resp.has_focus() || ui.rect_contains_pointer(row);
+    if !shown || !ui.is_rect_visible(rect) {
+        return resp;
+    }
+    let p = ui.painter();
+    let radius = CornerRadius::same(MENU_ROW_RADIUS);
+    if resp.is_pointer_button_down_on() {
+        p.rect_filled(rect, radius, PRESSED);
+    } else if resp.hovered() {
+        p.rect_filled(rect, radius, HOVER);
+    }
+    let color = if resp.hovered() { TEXT } else { TEXT_2 };
+    paint_more_dots(p, rect.center(), color);
+    if resp.has_focus() {
+        paint_focus_ring(ui.painter(), rect, MENU_ROW_RADIUS);
+    }
+    resp
+}
+
+/// The "…" of a More options button, centred on `c`.
+pub(crate) fn paint_more_dots(p: &egui::Painter, c: Pos2, color: Color32) {
+    for k in [-1.0, 0.0, 1.0] {
+        p.circle_filled(c + vec2(k * MORE_DOT_PITCH, 0.0), MORE_DOT_RADIUS, color);
     }
 }
 
@@ -376,7 +560,8 @@ mod tests {
                 "Play next",
                 "Add to queue",
                 "Add to playlist",
-                "Go to artist"
+                "Go to artist",
+                "File info"
             ]
         );
     }
@@ -391,7 +576,8 @@ mod tests {
                 "Add to queue",
                 "Add to playlist",
                 "Go to album",
-                "Go to artist"
+                "Go to artist",
+                "File info"
             ]
         );
     }
@@ -418,7 +604,8 @@ mod tests {
                 "Play next",
                 "Add to queue",
                 "Add to playlist",
-                "Remove from playlist"
+                "Remove from playlist",
+                "File info"
             ]
         );
         assert_eq!(
@@ -441,7 +628,13 @@ mod tests {
         };
         assert_eq!(
             labels(&spec(row(0, false), 1)),
-            ["Play from here", "Add to playlist", "Go to album"]
+            [
+                "Play from here",
+                "Add to playlist",
+                "Go to album",
+                "Go to artist",
+                "File info"
+            ]
         );
         assert_eq!(
             labels(&spec(row(1, true), 1)),
@@ -450,7 +643,9 @@ mod tests {
                 "Play next",
                 "Add to playlist",
                 "Remove from queue",
-                "Go to album"
+                "Go to album",
+                "Go to artist",
+                "File info"
             ]
         );
         assert_eq!(
@@ -483,7 +678,8 @@ mod tests {
                 "Play album",
                 "Add album to queue",
                 "Add to playlist",
-                "Go to artist"
+                "Go to artist",
+                "File info"
             ]
         );
     }

@@ -6,7 +6,7 @@ use egui::{
     ViewportCommand, WidgetInfo, vec2,
 };
 
-use crate::theme::{HOVER, TEXT, TEXT_2, WINDOW_CLOSE_HOVER};
+use crate::theme::{HOVER, TEXT, TEXT_2, WINDOW_CLOSE_HOVER, paint_focus_ring};
 
 /// Width of one window button; the three sit flush in the top-right corner.
 pub const BUTTON_W: f32 = 46.0;
@@ -20,6 +20,8 @@ const GLYPH_HALF: f32 = 5.0;
 const GLYPH_STROKE: f32 = 1.0;
 /// The corners of the maximize and restore squares.
 const GLYPH_RADIUS: u8 = 1;
+/// The focus ring sits this far inside a button, which is flush with the window's edge.
+const FOCUS_INSET: f32 = 4.0;
 /// How far the restore glyph's back square peeks out, up and right.
 const RESTORE_SHIFT: f32 = 2.0;
 
@@ -130,7 +132,10 @@ fn button(ui: &mut Ui, rect: Rect, kind: Kind) -> Response {
             p.line_segment([c + vec2(h, -h), c + vec2(-h, h)], stroke);
         }
     }
-    resp
+    if resp.has_focus() {
+        paint_focus_ring(p, rect.shrink(FOCUS_INSET), 0);
+    }
+    resp.on_hover_text(label)
 }
 
 /// Grab zones along the window's edges and corners that resize it. Not while maximized.

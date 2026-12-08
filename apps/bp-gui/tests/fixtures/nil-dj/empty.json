@@ -1,0 +1,27 @@
+{
+ "elements": [
+  {
+   "type": "input",
+   "id": "prompt",
+   "placeholder": "Describe a playlist…",
+   "submit_label": "Make",
+   "value": ""
+  },
+  {
+   "type": "row",
+   "children": [
+    {
+     "type": "button",
+     "id": "more",
+     "label": "More like this"
+    },
+    {
+     "type": "toggle",
+     "id": "radio",
+     "label": "Radio",
+     "value": false
+    }
+   ]
+  }
+ ]
+}

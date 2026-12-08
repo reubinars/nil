@@ -1,37 +1,53 @@
-//! The album page: a header over the blurred cover (art, title, artist, facts, Play), then
-//! the tracklist. The whole page scrolls.
+//! The album page: the cover with the album's title, artist, facts, Play and Shuffle
+//! beside the tracks at Expanded and above them at Medium, then More by the artist.
+//! The whole page scrolls; at Expanded the cover and its info stay in view while the
+//! tracks scroll past.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+use egui::text::{LayoutJob, TextWrapping};
 use egui::{
-    Align, Align2, Color32, CornerRadius, FontId, Layout, Pos2, Rect, Response, Role, Sense, Shape,
-    Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,
+    Align, Align2, Color32, CornerRadius, FontId, Id, Pos2, Rect, Response, Role, Sense, Shape,
+    Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
 
 use crate::art::{ArtKind, ArtLoader, ArtState};
 use crate::backend::{Album, ArtistId, DeviceCaps, Track};
-use crate::fmt::{duration, short_format};
+use crate::fmt::{duration, minutes, short_format};
 use crate::state::selection::{ListId, Selection};
+use crate::state::size_class::SizeClass;
 use crate::state::support::track_support;
 use crate::theme::{
-    ALBUM_ARTIST_SIZE, ALBUM_FACTS_SIZE, ALBUM_LABEL_SIZE, ALBUM_TITLE_SIZE, ART_RADIUS, BORDER,
-    COLUMN_HEADER_SIZE, FORMAT_CHIP_OUTLINE, FORMAT_CHIP_SIZE, HOVER, LIST_ROW_RADIUS,
-    PLAY_BUTTON_SIZE, SELECTED, TAG_RADIUS, TEXT, TEXT_2, TEXT_3, TEXT_ON_PRIMARY,
-    TRACK_ROW_MONO_SIZE, TRACK_ROW_TITLE_SIZE, UNTINTED, WINDOW, bold, semibold,
+    ALBUM_ACTION_SPACING, ALBUM_ACTIONS_GAP, ALBUM_BUTTON_HEIGHT, ALBUM_BUTTON_ICON,
+    ALBUM_BUTTON_ICON_GAP, ALBUM_BUTTON_PAD_LEFT, ALBUM_BUTTON_PAD_RIGHT, ALBUM_BUTTON_RADIUS,
+    ALBUM_BUTTON_SIZE, ALBUM_BY, ALBUM_BY_GAP, ALBUM_BY_HOVER, ALBUM_BY_SIZE, ALBUM_COVER_OUTLINE,
+    ALBUM_COVER_RADIUS, ALBUM_COVER_SHADOW, ALBUM_FORMAT_SIZE, ALBUM_MEDIUM_COVER_GAP,
+    ALBUM_MEDIUM_TRACKS_GAP, ALBUM_META, ALBUM_META_GAP, ALBUM_META_LINE_GAP, ALBUM_META_SIZE,
+    ALBUM_META_SPACING, ALBUM_MORE_GAP, ALBUM_MORE_HEADING_GAP, ALBUM_PLAY_FILL, ALBUM_PLAY_HOVER,
+    ALBUM_PLAY_PRESSED, ALBUM_PLAY_TEXT, ALBUM_ROW_HEIGHT, ALBUM_ROW_NUMBER_WIDTH,
+    ALBUM_ROW_PAD_LEFT, ALBUM_ROW_PAD_RIGHT, ALBUM_SHUFFLE_HOVER, ALBUM_SHUFFLE_OUTLINE,
+    ALBUM_SHUFFLE_PRESSED, ALBUM_SHUFFLE_TEXT, ALBUM_STICKY_TOP, ALBUM_TITLE_GAP,
+    ALBUM_TRACKS_MAX_WIDTH, PLAYING_BAR, PLAYING_BAR_GAP, PLAYING_BAR_PERIODS, PLAYING_BAR_RADIUS,
+    PLAYING_BAR_WIDTH, album_columns_gap, album_cover_side, album_medium_cover_side,
+    album_page_top, playing_bar_scale,
 };
 use crate::theme::{
-    ALBUM_COLUMN_HEADER_GAP, ALBUM_DISC_GAP, ALBUM_DISC_LABEL_GAP, ALBUM_FACT_SPACING,
-    ALBUM_FIRST_DISC_GAP, ALBUM_HEADER_GAP, ALBUM_HEADER_LINE_SPACING, ALBUM_PLAY_GAP,
+    ALBUM_DISC_GAP, ALBUM_DISC_LABEL_GAP, ALBUM_FIRST_DISC_GAP, FORMAT_CHIP_PADDING,
+    ROW_COLUMN_GAP, motion_off, paint_focus_ring,
 };
 use crate::theme::{
-    ALBUM_PLAY_ICON_GAP, ALBUM_PLAY_PADDING, FORMAT_CHIP_PADDING, ROW_COLUMN_GAP, ROW_INSET,
-    TRACK_ROW_NUMBER_GAP,
+    ART_RADIUS, FORMAT_CHIP_OUTLINE, HOVER, LIST_ROW_RADIUS, SECTION_TITLE_SIZE, SELECTED,
+    TAG_RADIUS, TEXT, TEXT_2, TEXT_3, TRACK_ROW_MONO_SIZE, TRACK_ROW_TITLE_SIZE, bold, semibold,
+    title_size,
 };
-use crate::theme::{BORDER_WIDTH, RULE_WIDTH, TEXT_LINE_WIDTH};
-use crate::views::context_menu::{self, MenuPlace, MenuSpec, RowAction};
-use crate::views::track_list::white_fill;
-use crate::views::{gradient_rect, paint_art_rounded, shadow, text_at, truncated};
+use crate::theme::{BORDER_WIDTH, TEXT_LINE_WIDTH};
+use crate::views::albums::{GridSizes, TileAction, TileMenu, layout_with, tile_widget};
+use crate::views::context_menu::{self, MenuPlace, MenuSpec, RowAction, RowWidget};
+use crate::views::cover_flight::{self, Landing};
+use crate::views::icons::{self, Icon};
+use crate::views::{paint_art_rounded, shown_text, text_at, truncated};
 
 /// The warning icon, from its centre: the triangle's corners, the exclamation mark's
 /// bar and the dot under it.
@@ -43,25 +59,16 @@ const WARNING_DOT: Vec2 = vec2(0.0, 3.0);
 const MARK_DOT_RADIUS: f32 = 0.8;
 /// The warning icon's centre, from where a title would start.
 const WARNING_X: f32 = 6.0;
-/// The Play pill's triangle, from the middle of its left edge, and the width it
-/// takes before the text's gap.
-const PLAY_TRIANGLE: [Vec2; 3] = [vec2(0.0, -7.0), vec2(12.0, 0.0), vec2(0.0, 7.0)];
-const PLAY_ICON_W: f32 = 14.0;
-/// Where the Play pill's text starts, from its triangle's left edge.
-const PLAY_TEXT_X: f32 = PLAY_ICON_W + ALBUM_PLAY_ICON_GAP;
-/// The whole of a texture, in its 0…1 coordinates.
-const FULL_UV: Rect = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
-/// The "#  TITLE  FORMAT  TIME" header.
-const COLUMN_HEADER_HEIGHT: f32 = 28.0;
-
-const ART: f32 = 260.0;
-const BACKDROP_HEIGHT: f32 = 520.0;
-const ROW_HEIGHT: f32 = 40.0;
-const NUMBER_W: f32 = 44.0;
 const ICON_W: f32 = 18.0;
 const FORMAT_W: f32 = 110.0;
-const DURATION_W: f32 = 60.0;
-const PLAY_HEIGHT: f32 = 44.0;
+pub(crate) const DURATION_W: f32 = 60.0;
+/// The title's lines at most, before it is cut with an ellipsis.
+const TITLE_ROWS: usize = 3;
+/// The playing row's bars at their tallest.
+const BARS_HEIGHT: f32 = 14.0;
+/// How often the bars are redrawn while they move.
+const BARS_FRAME: Duration = Duration::from_millis(16);
+
 pub struct PageData<'a> {
     pub album: &'a Album,
     /// Disc, then track order.
@@ -76,10 +83,16 @@ pub struct PageData<'a> {
     pub device_ready: bool,
     /// The track now playing.
     pub playing: Option<&'a Path>,
+    /// Playback is paused or stopped: the playing row's bars stand still.
+    pub paused: bool,
     /// The selected device's name and capabilities; with none, no track is marked
     /// unsupported.
     pub device: Option<(&'a str, &'a DeviceCaps)>,
     pub track_errors: &'a HashMap<PathBuf, String>,
+    /// The artist's other albums, for More by.
+    pub more: &'a [Album],
+    /// The window's size class.
+    pub size_class: SizeClass,
 }
 
 pub enum PageAction {
@@ -87,35 +100,31 @@ pub enum PageAction {
     Row(RowAction),
     /// Play the album from this track index.
     Play(usize),
+    /// Play the album's tracks once each in a random order.
+    Shuffle,
     OpenArtist(ArtistId),
+    /// A tile in More by reported this.
+    Tile(TileAction),
 }
 
 pub fn show(ui: &mut Ui, data: &PageData, art: &mut ArtLoader) -> Option<PageAction> {
     let mut action = None;
-    // The page margin is outside this ui; the backdrop reaches the panel's edges.
-    let panel = ui.clip_rect();
     egui::ScrollArea::vertical()
         .id_salt("album_page")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            let top = ui.min_rect().top();
-            let backdrop = Rect::from_min_max(
-                Pos2::new(panel.left(), top - (top - panel.top()).max(0.0)),
-                Pos2::new(panel.right(), top + BACKDROP_HEIGHT),
+            let reported = cover_and_rows(
+                ui,
+                data.size_class,
+                art,
+                |ui, art, side| {
+                    cover(ui, data, art, side);
+                },
+                |ui, width| info(ui, data, width),
+                |ui, _| tracklist(ui, data),
             );
-            if let ArtState::Ready(tex) = art.texture(ui.ctx(), data.album.id, ArtKind::Backdrop) {
-                paint_cover(ui, &tex, backdrop);
-                let fade = Rect::from_min_max(
-                    Pos2::new(backdrop.left(), backdrop.bottom() - BACKDROP_HEIGHT / 2.0),
-                    backdrop.right_bottom(),
-                );
-                gradient_rect(ui.painter(), fade, Color32::TRANSPARENT, WINDOW);
-            }
-            if let Some(a) = header(ui, data, art) {
-                action = Some(a);
-            }
-            ui.add_space(ALBUM_HEADER_GAP);
-            if let Some(a) = tracklist(ui, data) {
+            action = action.take().or(reported);
+            if let Some(a) = more_by(ui, data, art) {
                 action = Some(a);
             }
             ui.add_space(crate::views::bar::CLEARANCE);
@@ -123,153 +132,346 @@ pub fn show(ui: &mut Ui, data: &PageData, art: &mut ArtLoader) -> Option<PageAct
     action
 }
 
-/// The backdrop covers `rect`, cropped to fill it.
-fn paint_cover(ui: &Ui, tex: &egui::TextureHandle, rect: Rect) {
-    let s = tex.size_vec2();
-    let scale = (rect.width() / s.x.max(1.0)).max(rect.height() / s.y.max(1.0));
-    let img = Rect::from_center_size(rect.center(), s * scale);
-    ui.painter()
-        .with_clip_rect(rect.intersect(ui.clip_rect()))
-        .image(tex.id(), img, FULL_UV, UNTINTED);
+/// The top of a page laid out like an album's, inside its scroll area: the cover
+/// (`cover` draws it at the side it is given) with the info under it, beside the rows at
+/// Expanded, and with the info beside it, above the rows at Medium. Returns what the
+/// rows reported, else what the info did.
+pub(crate) fn cover_and_rows<T>(
+    ui: &mut Ui,
+    size_class: SizeClass,
+    art: &mut ArtLoader,
+    cover: impl FnOnce(&mut Ui, &mut ArtLoader, f32),
+    info: impl FnOnce(&mut Ui, f32) -> Option<T>,
+    rows: impl FnOnce(&mut Ui, &mut ArtLoader) -> Option<T>,
+) -> Option<T> {
+    let width = ui.available_width();
+    ui.add_space(album_page_top(width));
+    match size_class {
+        SizeClass::Expanded => expanded(ui, art, width, cover, info, rows),
+        SizeClass::Medium => medium(ui, art, width, cover, info, rows),
+    }
 }
 
-/// Cover, then the album's title, artist, facts and the Play button.
-fn header(ui: &mut Ui, data: &PageData, art: &mut ArtLoader) -> Option<PageAction> {
+/// The cover and its info at the left, staying in view while the rows beside them
+/// scroll, until the rows' end comes up.
+fn expanded<T>(
+    ui: &mut Ui,
+    art: &mut ArtLoader,
+    width: f32,
+    cover: impl FnOnce(&mut Ui, &mut ArtLoader, f32),
+    info: impl FnOnce(&mut Ui, f32) -> Option<T>,
+    rows: impl FnOnce(&mut Ui, &mut ArtLoader) -> Option<T>,
+) -> Option<T> {
+    let side = album_cover_side(width);
+    let gap = album_columns_gap(width);
+    let top = ui.cursor().top();
+    let left = ui.cursor().left();
+    // Last frame's heights: the aside stops where the taller column ends.
+    let id = ui.scope_id().with("album_columns");
+    let (aside_h, tracks_h): (f32, f32) = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    let sticky = top.max(ui.clip_rect().top() + ALBUM_STICKY_TOP);
+    let y = sticky.min(top + (tracks_h - aside_h).max(0.0));
+    let aside = Rect::from_min_size(pos2(left, y), vec2(side, f32::INFINITY));
+    let mut aside_ui = ui.new_child(UiBuilder::new().max_rect(aside));
+    cover(&mut aside_ui, art, side);
+    aside_ui.add_space(ALBUM_TITLE_GAP);
+    let mut action = info(&mut aside_ui, side);
+    let aside_h = aside_ui.min_rect().height();
+    let tracks_w = (width - side - gap).clamp(0.0, ALBUM_TRACKS_MAX_WIDTH);
+    let column = Rect::from_min_size(pos2(left + side + gap, top), vec2(tracks_w, f32::INFINITY));
+    let mut tracks_ui = ui.new_child(UiBuilder::new().max_rect(column));
+    if let Some(a) = rows(&mut tracks_ui, art) {
+        action = Some(a);
+    }
+    let tracks_h = tracks_ui.min_rect().height();
+    ui.data_mut(|d| d.insert_temp(id, (aside_h, tracks_h)));
+    let used = Rect::from_min_size(pos2(left, top), vec2(width, aside_h.max(tracks_h)));
+    ui.advance_cursor_after_rect(used);
+    action
+}
+
+/// The cover with its info beside it, its foot level with the cover's, over the rows.
+fn medium<T>(
+    ui: &mut Ui,
+    art: &mut ArtLoader,
+    width: f32,
+    cover: impl FnOnce(&mut Ui, &mut ArtLoader, f32),
+    info: impl FnOnce(&mut Ui, f32) -> Option<T>,
+    rows: impl FnOnce(&mut Ui, &mut ArtLoader) -> Option<T>,
+) -> Option<T> {
+    let side = album_medium_cover_side(width);
     let mut action = None;
-    let album = data.album;
+    let id = ui.scope_id().with("album_info");
+    let info_h: f32 = ui.data(|d| d.get_temp(id)).unwrap_or_default();
     ui.horizontal_top(|ui| {
-        let (rect, _) = ui.allocate_exact_size(vec2(ART, ART), Sense::hover());
-        let state = art.texture(ui.ctx(), album.id, ArtKind::Page);
-        shadow(ui.painter(), rect, ART_RADIUS);
-        paint_art_rounded(ui.painter(), rect, &state, &album.title, ART_RADIUS);
-        ui.add_space(ALBUM_HEADER_GAP);
-        let width = ui.available_width();
-        ui.allocate_ui_with_layout(vec2(width, ART), Layout::bottom_up(Align::LEFT), |ui| {
-            ui.spacing_mut().item_spacing.y = ALBUM_HEADER_LINE_SPACING;
-            if play_button(ui).clicked() {
-                action = Some(PageAction::Play(0));
-            }
-            ui.add_space(ALBUM_PLAY_GAP);
-            facts(ui, data);
-            if link(ui, &album.artist, width).clicked() {
-                action = Some(PageAction::OpenArtist(album.artist_id));
-            }
-            line(
-                ui,
-                &album.title,
-                FontId::new(ALBUM_TITLE_SIZE, bold()),
-                TEXT,
-                width,
-                Role::Heading,
-            );
-            line(
-                ui,
-                "ALBUM",
-                FontId::new(ALBUM_LABEL_SIZE, semibold()),
-                TEXT_2,
-                width,
-                Role::Label,
-            );
+        cover(ui, art, side);
+        ui.add_space(ALBUM_MEDIUM_COVER_GAP);
+        let info_w = ui.available_width();
+        ui.vertical(|ui| {
+            ui.set_width(info_w);
+            ui.add_space((side - info_h).max(0.0));
+            let top = ui.cursor().top();
+            action = info(ui, info_w);
+            let h = ui.cursor().top() - top;
+            ui.data_mut(|d| d.insert_temp(id, h));
         });
+    });
+    ui.add_space(ALBUM_MEDIUM_TRACKS_GAP);
+    if let Some(a) = rows(ui, art) {
+        action = Some(a);
+    }
+    action
+}
+
+/// The album's cover, `side` points square, with its shadow and outline; on the
+/// page's first frames after a tile opened it, it flies there from the tile.
+fn cover(ui: &mut Ui, data: &PageData, art: &mut ArtLoader, side: f32) -> Rect {
+    let album = data.album;
+    let label = || WidgetInfo::labeled(Role::Image, true, format!("Cover of {}", album.title));
+    let (slot, resp) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
+    let state = art.texture(ui.ctx(), album.id, ArtKind::Page);
+    if let Some((at, _)) = cover_flight::flying(ui.ctx(), Landing::AlbumPage, album.id, slot) {
+        // The slot stays empty until the cover lands; the cover is drawn over the page.
+        let flyer = ui.interact(at, ui.scope_id().with("cover_flyer"), Sense::hover());
+        flyer.widget_info(label);
+        let layer = egui::LayerId::new(egui::Order::Foreground, flyer.id);
+        paint_cover(&ui.ctx().layer_painter(layer), at, &state, &album.title);
+    } else {
+        resp.widget_info(label);
+        if ui.is_rect_visible(slot) {
+            paint_cover(ui.painter(), slot, &state, &album.title);
+        }
+    }
+    slot
+}
+
+fn paint_cover(p: &egui::Painter, rect: Rect, state: &ArtState, title: &str) {
+    p.add(ALBUM_COVER_SHADOW.as_shape(rect, CornerRadius::same(ALBUM_COVER_RADIUS)));
+    paint_art_rounded(p, rect, state, title, ART_RADIUS);
+    p.rect_stroke(
+        rect,
+        CornerRadius::same(ALBUM_COVER_RADIUS),
+        Stroke::new(BORDER_WIDTH, ALBUM_COVER_OUTLINE),
+        StrokeKind::Outside,
+    );
+}
+
+/// The title, the artist, the facts and format, then Play and Shuffle, `width` wide.
+fn info(ui: &mut Ui, data: &PageData, width: f32) -> Option<PageAction> {
+    let album = data.album;
+    let mut action = None;
+    ui.spacing_mut().item_spacing.y = 0.0;
+    title(ui, &album.title, width);
+    ui.add_space(ALBUM_BY_GAP);
+    if link(ui, &album.artist, width).clicked() {
+        action = Some(PageAction::OpenArtist(album.artist_id));
+    }
+    ui.add_space(ALBUM_META_GAP);
+    facts(ui, data);
+    ui.add_space(ALBUM_META_LINE_GAP);
+    format_chip(ui, &album.format_summary);
+    ui.add_space(ALBUM_ACTIONS_GAP);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = ALBUM_ACTION_SPACING;
+        if button(ui, Icon::Play, "Play", "Play album", true).clicked() {
+            action = Some(PageAction::Play(0));
+        }
+        if button(ui, Icon::Shuffle, "Shuffle", "Shuffle", false).clicked() {
+            action = Some(PageAction::Shuffle);
+        }
     });
     action
 }
 
-/// One line of text cut to `width`, exposed with `role`.
-fn line(ui: &mut Ui, text: &str, font: FontId, color: Color32, width: f32, role: Role) {
-    let galley = truncated(ui, text, font, color, width);
+/// A page's title in bold, wrapped to `width` and cut after a few lines.
+pub(crate) fn title(ui: &mut Ui, text: &str, width: f32) {
+    let font = FontId::new(title_size(ui.ctx().content_rect().width()), bold());
+    let mut job = LayoutJob::simple(text.to_owned(), font, TEXT, width);
+    job.wrap = TextWrapping {
+        max_width: width,
+        max_rows: TITLE_ROWS,
+        break_anywhere: false,
+        overflow_character: Some('…'),
+    };
+    let galley = ui.painter().layout_job(job);
     let (rect, resp) = ui.allocate_exact_size(galley.size(), Sense::hover());
-    let shown = crate::views::shown_text(&galley);
-    resp.widget_info(|| WidgetInfo::labeled(role, true, &shown));
-    ui.painter().galley(rect.min, galley, color);
+    let shown = shown_text(&galley);
+    resp.widget_info(|| WidgetInfo::labeled(Role::Heading, true, &shown));
+    ui.painter().galley(rect.min, galley, TEXT);
 }
 
-/// The artist name, underlined on hover.
+/// The artist's name, lighter under the pointer, opening the artist.
 fn link(ui: &mut Ui, text: &str, width: f32) -> Response {
-    let galley = truncated(
-        ui,
-        text,
-        FontId::proportional(ALBUM_ARTIST_SIZE),
-        TEXT,
-        width,
-    );
+    let font = FontId::proportional(ALBUM_BY_SIZE);
+    let galley = truncated(ui, text, font, ALBUM_BY, width);
     let (rect, resp) = ui.allocate_exact_size(galley.size(), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::Link, true, text));
-    if resp.hovered() {
-        ui.painter().hline(
-            rect.x_range(),
-            rect.bottom(),
-            Stroke::new(TEXT_LINE_WIDTH, TEXT),
-        );
+    let color = if resp.hovered() || resp.has_focus() {
+        ALBUM_BY_HOVER
+    } else {
+        ALBUM_BY
+    };
+    ui.painter()
+        .galley_with_override_text_color(rect.min, galley, color);
+    if resp.has_focus() {
+        paint_focus_ring(ui.painter(), rect, TAG_RADIUS);
     }
-    ui.painter().galley(rect.min, galley, TEXT);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// "2002 · 13 tracks · 48:46" and the format chip.
+/// "1959 · 5 tracks · 25 min".
 fn facts(ui: &mut Ui, data: &PageData) {
     let album = data.album;
-    let n = data.tracks.len();
-    let mut parts = Vec::new();
-    if let Some(y) = album.year {
-        parts.push(y.to_string());
-    }
-    parts.push(crate::views::count(n, "track", "tracks"));
-    parts.push(duration(album.duration));
+    let font = FontId::proportional(ALBUM_META_SIZE);
+    let text = |ui: &mut Ui, s: &str| {
+        ui.label(egui::RichText::new(s).font(font.clone()).color(ALBUM_META));
+    };
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = ALBUM_FACT_SPACING;
-        let font = FontId::proportional(ALBUM_FACTS_SIZE);
-        for (i, part) in parts.iter().enumerate() {
-            if i > 0 {
-                ui.label(egui::RichText::new("·").font(font.clone()).color(TEXT_2));
-            }
-            ui.label(egui::RichText::new(part).font(font.clone()).color(TEXT_2));
+        ui.spacing_mut().item_spacing.x = ALBUM_META_SPACING;
+        if let Some(y) = album.year {
+            text(ui, &y.to_string());
+            text(ui, "·");
         }
-        ui.label(egui::RichText::new("·").font(font).color(TEXT_2));
-        let chip = ui.painter().layout_no_wrap(
-            album.format_summary.clone(),
-            FontId::monospace(FORMAT_CHIP_SIZE),
-            TEXT_2,
+        text(
+            ui,
+            &crate::views::count(data.tracks.len(), "track", "tracks"),
         );
-        let size = chip.size() + 2.0 * FORMAT_CHIP_PADDING;
-        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-        ui.painter().rect_stroke(
-            rect,
-            CornerRadius::same(TAG_RADIUS),
-            Stroke::new(BORDER_WIDTH, FORMAT_CHIP_OUTLINE),
-            StrokeKind::Inside,
-        );
-        text_at(ui, rect.min + FORMAT_CHIP_PADDING, chip);
+        text(ui, "·");
+        text(ui, &minutes(album.duration));
     });
 }
 
-/// The white pill that plays the album from its first track.
-fn play_button(ui: &mut Ui) -> Response {
-    let label = ui.painter().layout_no_wrap(
-        "Play".into(),
-        FontId::new(PLAY_BUTTON_SIZE, semibold()),
-        TEXT_ON_PRIMARY,
+/// The album's format in an outlined chip.
+fn format_chip(ui: &mut Ui, format: &str) {
+    let chip = ui.painter().layout_no_wrap(
+        format.to_owned(),
+        FontId::monospace(ALBUM_FORMAT_SIZE),
+        ALBUM_META,
     );
-    let width = ALBUM_PLAY_PADDING + PLAY_TEXT_X + label.size().x + ALBUM_PLAY_PADDING;
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, PLAY_HEIGHT), Sense::click());
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Play album"));
+    let size = chip.size() + 2.0 * FORMAT_CHIP_PADDING;
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(TAG_RADIUS),
+        Stroke::new(BORDER_WIDTH, FORMAT_CHIP_OUTLINE),
+        StrokeKind::Inside,
+    );
+    text_at(
+        &mut ui.new_child(UiBuilder::new().max_rect(rect)),
+        rect.min + FORMAT_CHIP_PADDING,
+        chip,
+    );
+}
+
+/// Play (white) or Shuffle (outlined): an icon and a word, exposed as `label`.
+pub(crate) fn button(ui: &mut Ui, icon: Icon, word: &str, label: &str, primary: bool) -> Response {
+    button_with(ui, Some(icon), word, label, primary)
+}
+
+/// As [`button`], with no icon when `icon` is `None`: the word is then centred.
+pub(crate) fn button_with(
+    ui: &mut Ui,
+    icon: Option<Icon>,
+    word: &str,
+    label: &str,
+    primary: bool,
+) -> Response {
+    let text_color = if primary {
+        ALBUM_PLAY_TEXT
+    } else {
+        ALBUM_SHUFFLE_TEXT
+    };
+    let galley = ui.painter().layout_no_wrap(
+        word.to_owned(),
+        FontId::new(ALBUM_BUTTON_SIZE, semibold()),
+        text_color,
+    );
+    // With no icon the word sits evenly between the right-hand padding on both sides.
+    let (lead, icon_w) = match icon {
+        Some(_) => (
+            ALBUM_BUTTON_PAD_LEFT,
+            ALBUM_BUTTON_ICON + ALBUM_BUTTON_ICON_GAP,
+        ),
+        None => (ALBUM_BUTTON_PAD_RIGHT, 0.0),
+    };
+    let width = lead + icon_w + galley.size().x + ALBUM_BUTTON_PAD_RIGHT;
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, ALBUM_BUTTON_HEIGHT), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+    let held = resp.is_pointer_button_down_on();
+    let fill = match (primary, held, resp.hovered()) {
+        (true, true, _) => ALBUM_PLAY_PRESSED,
+        (true, _, true) => ALBUM_PLAY_HOVER,
+        (true, _, _) => ALBUM_PLAY_FILL,
+        (false, true, _) => ALBUM_SHUFFLE_PRESSED,
+        (false, _, true) => ALBUM_SHUFFLE_HOVER,
+        (false, _, _) => Color32::TRANSPARENT,
+    };
+    let radius = CornerRadius::same(ALBUM_BUTTON_RADIUS);
     let p = ui.painter();
-    let fill = white_fill(resp.hovered());
-    p.rect_filled(rect, PLAY_HEIGHT / 2.0, fill);
-    let cy = rect.center().y;
-    let x = rect.left() + ALBUM_PLAY_PADDING;
-    let at = Pos2::new(x, cy);
-    p.add(Shape::convex_polygon(
-        PLAY_TRIANGLE.iter().map(|&v| at + v).collect(),
-        TEXT_ON_PRIMARY,
-        Stroke::NONE,
-    ));
-    p.galley(
-        Pos2::new(x + PLAY_TEXT_X, cy - label.size().y / 2.0),
-        label,
-        TEXT_ON_PRIMARY,
+    p.rect_filled(rect, radius, fill);
+    if !primary {
+        p.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(BORDER_WIDTH, ALBUM_SHUFFLE_OUTLINE),
+            StrokeKind::Inside,
+        );
+    }
+    if let Some(icon) = icon {
+        let icon_rect = Rect::from_min_size(
+            pos2(
+                rect.left() + ALBUM_BUTTON_PAD_LEFT,
+                rect.center().y - ALBUM_BUTTON_ICON / 2.0,
+            ),
+            Vec2::splat(ALBUM_BUTTON_ICON),
+        );
+        icons::paint(ui, icon_rect, icon, primary, text_color);
+    }
+    let text_pos = pos2(
+        rect.left() + lead + icon_w,
+        rect.center().y - galley.size().y / 2.0,
     );
+    ui.painter().galley(text_pos, galley, text_color);
+    if resp.has_focus() {
+        paint_focus_ring(ui.painter(), rect, ALBUM_BUTTON_RADIUS);
+    }
     resp
+}
+
+/// "More by" the artist and their other albums' tiles; nothing when there are none.
+fn more_by(ui: &mut Ui, data: &PageData, art: &mut ArtLoader) -> Option<PageAction> {
+    if data.more.is_empty() {
+        return None;
+    }
+    ui.add_space(ALBUM_MORE_GAP);
+    let heading = ui.painter().layout_no_wrap(
+        format!("More by {}", data.album.artist),
+        FontId::new(SECTION_TITLE_SIZE, semibold()),
+        TEXT,
+    );
+    let (rect, resp) = ui.allocate_exact_size(heading.size(), Sense::hover());
+    let shown = shown_text(&heading);
+    resp.widget_info(|| WidgetInfo::labeled(Role::Heading, true, &shown));
+    ui.painter().galley(rect.min, heading, TEXT);
+    ui.add_space(ALBUM_MORE_HEADING_GAP);
+    let sizes = GridSizes::fluid(ui.ctx().content_rect().width());
+    let (cols, side) = layout_with(ui.available_width(), sizes);
+    let menu = TileMenu {
+        playlists: data.playlists,
+        device_ready: data.device_ready,
+    };
+    let mut action = None;
+    ui.spacing_mut().item_spacing = vec2(sizes.gap_x, sizes.gap_y);
+    for row in data.more.chunks(cols) {
+        ui.horizontal(|ui| {
+            for album in row {
+                if let Some(a) = tile_widget(ui, album, art, side, menu) {
+                    action = Some(PageAction::Tile(a));
+                }
+            }
+        });
+    }
+    action
 }
 
 fn tracklist(ui: &mut Ui, data: &PageData) -> Option<PageAction> {
@@ -278,7 +480,6 @@ fn tracklist(ui: &mut Ui, data: &PageData) -> Option<PageAction> {
         .tracks
         .first()
         .is_some_and(|first| data.tracks.iter().any(|t| t.disc != first.disc));
-    column_header(ui);
     ui.spacing_mut().item_spacing.y = 0.0;
     let list = ListId::Album(data.album.id);
     let shown: Vec<usize> = (0..data.tracks.len()).collect();
@@ -310,51 +511,21 @@ fn tracklist(ui: &mut Ui, data: &PageData) -> Option<PageAction> {
             exclude: None,
             device_ready: data.device_ready,
         };
-        if let Some(a) = context_menu::row(&resp, &list, &shown, i, data.selection, spec) {
+        let widget = RowWidget {
+            response: &resp,
+            title: &t.title,
+            more_right: resp.rect.right() - ALBUM_ROW_PAD_RIGHT - DURATION_W - FORMAT_W,
+        };
+        if let Some(a) = context_menu::row(ui, widget, &list, &shown, i, data.selection, spec) {
             action = Some(PageAction::Row(a));
         }
     }
     action
 }
 
-/// "#  TITLE  FORMAT  TIME" over a divider.
-fn column_header(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(
-        vec2(ui.available_width(), COLUMN_HEADER_HEIGHT),
-        Sense::hover(),
-    );
-    let p = ui.painter();
-    let font = FontId::new(COLUMN_HEADER_SIZE, semibold());
-    let cy = rect.center().y;
-    let dur_right = rect.right() - ROW_INSET;
-    let fmt_left = dur_right - DURATION_W - FORMAT_W;
-    for (x, align, text) in [
-        (
-            rect.left() + NUMBER_W - TRACK_ROW_NUMBER_GAP,
-            Align2::RIGHT_CENTER,
-            "#",
-        ),
-        (
-            rect.left() + NUMBER_W + TRACK_ROW_NUMBER_GAP,
-            Align2::LEFT_CENTER,
-            "TITLE",
-        ),
-        (fmt_left, Align2::LEFT_CENTER, "FORMAT"),
-        (dur_right, Align2::RIGHT_CENTER, "TIME"),
-    ] {
-        p.text(Pos2::new(x, cy), align, text, font.clone(), TEXT_3);
-    }
-    p.hline(
-        rect.x_range(),
-        rect.bottom() - RULE_WIDTH / 2.0,
-        Stroke::new(RULE_WIDTH, BORDER),
-    );
-    ui.add_space(ALBUM_COLUMN_HEADER_GAP);
-}
-
 fn track_row(ui: &mut Ui, data: &PageData, t: &Track, selected: bool) -> Response {
     let (rect, resp) =
-        ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
+        ui.allocate_exact_size(vec2(ui.available_width(), ALBUM_ROW_HEIGHT), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::ListItem, true, &t.title));
     let unsupported = data
         .device
@@ -378,42 +549,45 @@ fn track_row(ui: &mut Ui, data: &PageData, t: &Track, selected: bool) -> Respons
         return resp;
     }
 
-    let p = ui.painter();
     let playing = data.playing == Some(t.path.as_path());
-    if selected {
-        p.rect_filled(rect, CornerRadius::same(LIST_ROW_RADIUS), SELECTED);
-    } else if resp.hovered() || playing {
-        p.rect_filled(rect, CornerRadius::same(LIST_ROW_RADIUS), HOVER);
+    {
+        let p = ui.painter();
+        if selected {
+            p.rect_filled(rect, CornerRadius::same(LIST_ROW_RADIUS), SELECTED);
+        } else if context_menu::row_hovered(ui, &resp) {
+            p.rect_filled(rect, CornerRadius::same(LIST_ROW_RADIUS), HOVER);
+        }
     }
     let cy = rect.center().y;
     let mono = FontId::monospace(TRACK_ROW_MONO_SIZE);
-    let number = if playing {
-        "▶".to_owned()
-    } else if t.number > 0 {
-        t.number.to_string()
-    } else {
-        String::new()
-    };
-    let num_x = rect.left() + NUMBER_W - TRACK_ROW_NUMBER_GAP;
-    p.text(
-        Pos2::new(num_x, cy),
-        Align2::RIGHT_CENTER,
-        number,
-        mono.clone(),
-        if playing { TEXT } else { TEXT_3 },
+    let number_centre = pos2(
+        rect.left() + ALBUM_ROW_PAD_LEFT + ALBUM_ROW_NUMBER_WIDTH / 2.0,
+        cy,
     );
+    if playing {
+        playing_bars(ui, number_centre, data.paused);
+    } else if t.number > 0 {
+        ui.painter().text(
+            number_centre,
+            Align2::CENTER_CENTER,
+            t.number.to_string(),
+            mono.clone(),
+            TEXT_3,
+        );
+    }
 
+    let p = ui.painter();
     let (title_color, format_color) = if unsupported.is_some() {
         (TEXT_3, TEXT_3)
     } else {
         (TEXT, TEXT_2)
     };
-    let mut x = rect.left() + NUMBER_W + TRACK_ROW_NUMBER_GAP;
+    let mut x = rect.left() + ALBUM_ROW_PAD_LEFT + ALBUM_ROW_NUMBER_WIDTH;
     if error.is_some() {
         paint_warning(p, Pos2::new(x + WARNING_X, cy));
         x += ICON_W;
     }
-    let dur_right = rect.right() - ROW_INSET;
+    let dur_right = rect.right() - ALBUM_ROW_PAD_RIGHT;
     let fmt_left = dur_right - DURATION_W - FORMAT_W;
     let title_w = (fmt_left - x - ROW_COLUMN_GAP).max(0.0);
     let font = if playing {
@@ -450,6 +624,50 @@ fn track_row(ui: &mut Ui, data: &PageData, t: &Track, selected: bool) -> Respons
     resp
 }
 
+/// The playing row's three bars, centred on `centre`, rising and falling out of step
+/// while the music plays and frozen where they are while it is paused.
+pub(crate) fn playing_bars(ui: &Ui, centre: Pos2, paused: bool) {
+    let id = Id::unique("playing_bars_clock");
+    let now = ui.input(|i| i.time);
+    let mut clock: BarClock = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    let elapsed = clock.tick(now, !paused) as f32;
+    ui.data_mut(|d| d.insert_temp(id, clock));
+    let count = PLAYING_BAR_PERIODS.len() as f32;
+    let width = count * (PLAYING_BAR_WIDTH + PLAYING_BAR_GAP) - PLAYING_BAR_GAP;
+    let bottom = centre.y + BARS_HEIGHT / 2.0;
+    let mut x = centre.x - width / 2.0;
+    for bar in 0..PLAYING_BAR_PERIODS.len() {
+        let h = BARS_HEIGHT * playing_bar_scale(ui.ctx(), bar, elapsed);
+        let bar = Rect::from_min_max(pos2(x, bottom - h), pos2(x + PLAYING_BAR_WIDTH, bottom));
+        ui.painter()
+            .rect_filled(bar, CornerRadius::same(PLAYING_BAR_RADIUS), PLAYING_BAR);
+        x += PLAYING_BAR_WIDTH + PLAYING_BAR_GAP;
+    }
+    if !paused && !motion_off(ui.ctx()) {
+        ui.ctx().request_repaint_after(BARS_FRAME);
+    }
+}
+
+/// The playing row's bars' own clock, in seconds: it runs while the music plays and
+/// stands still while it is paused, so paused bars freeze where they are.
+#[derive(Clone, Copy, Default)]
+struct BarClock {
+    elapsed: f64,
+    /// When it was last read.
+    seen: Option<f64>,
+}
+
+impl BarClock {
+    /// The clock at `now`, having run since it was last read if `running`.
+    fn tick(&mut self, now: f64, running: bool) -> f64 {
+        if running && let Some(seen) = self.seen {
+            self.elapsed += now - seen;
+        }
+        self.seen = Some(now);
+        self.elapsed
+    }
+}
+
 /// A small outlined warning triangle with an exclamation mark, centered on `c`.
 fn paint_warning(p: &egui::Painter, c: Pos2) {
     let stroke = Stroke::new(WARNING_STROKE, TEXT);
@@ -457,4 +675,21 @@ fn paint_warning(p: &egui::Painter, c: Pos2) {
     p.add(Shape::closed_line(pts, stroke));
     p.line_segment([c + WARNING_BAR[0], c + WARNING_BAR[1]], stroke);
     p.circle_filled(c + WARNING_DOT, MARK_DOT_RADIUS, TEXT);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BarClock;
+
+    #[test]
+    fn the_bar_clock_runs_only_while_playing() {
+        let mut clock = BarClock::default();
+        assert_eq!(clock.tick(10.0, true), 0.0);
+        assert_eq!(clock.tick(11.0, true), 1.0);
+        // Paused: the bars freeze where they are.
+        assert_eq!(clock.tick(12.0, false), 1.0);
+        assert_eq!(clock.tick(15.0, false), 1.0);
+        // Playing again: they go on from there.
+        assert_eq!(clock.tick(15.5, true), 1.5);
+    }
 }

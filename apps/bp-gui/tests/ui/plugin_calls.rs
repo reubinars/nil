@@ -60,16 +60,18 @@ fn plugin_play_shows_each_tracks_album() {
         std::thread::sleep(Duration::from_millis(20));
     }
     f.advance(0.4);
-    f.harness.get_by_label("Miles Davis · Kind of Blue");
+    tab(&mut f, "Albums");
+    assert!(in_pill(&f, "Miles Davis"));
     // Past the end of the first 5:00 track.
     f.advance(301.0);
-    f.harness.get_by_label("Radiohead · Kid A");
+    assert!(in_pill(&f, "Radiohead"));
     f.harness
         .get_by_role_and_label(Role::Button, "Open now playing")
         .click();
     f.harness.run();
-    // The large view's line; the view covers the bar.
-    f.harness.get_by_label("Radiohead · Kid A");
+    // The large view's artist and album links; the view covers the bar.
+    f.harness.get_by_role_and_label(Role::Link, "Radiohead");
+    f.harness.get_by_role_and_label(Role::Link, "Kid A");
 }
 
 #[test]
@@ -165,7 +167,7 @@ fn plugin_remove_is_answered_when_applied() {
             "Flamenco Sketches"
         ]
     );
-    assert!(np_notice(&f).is_none());
+    assert!(newest_toast(&f).is_none());
 }
 
 #[test]
@@ -177,7 +179,7 @@ fn plugin_remove_while_starting_is_refused() {
     f.harness.run();
     assert_eq!(plugin_replies(&mut f), [queue_changed("started")]);
     assert_eq!(queue_titles(&f), KIND_OF_BLUE);
-    assert!(np_notice(&f).is_none());
+    assert!(newest_toast(&f).is_none());
 }
 
 #[test]
@@ -196,7 +198,7 @@ fn plugin_clear_while_starting_counts_what_it_cleared() {
         [Ok(serde_json::json!({ "removed": 3 }))]
     );
     assert_eq!(queue_titles(&f), ["So What", "Freddie Freeloader"]);
-    assert!(np_notice(&f).is_none());
+    assert!(newest_toast(&f).is_none());
 }
 
 #[test]
@@ -318,7 +320,7 @@ fn edit_held_behind_a_plugin_edit_lands_on_the_clicked_row() {
         queue_titles(&f),
         ["So What", "Blue in Green", "Flamenco Sketches"]
     );
-    assert_eq!(np_notice(&f).as_deref(), Some("Removed 1 track"));
+    assert_eq!(newest_toast(&f).as_deref(), Some("Removed 1 track"));
 }
 
 /// Plays Kind of Blue from `title` and opens the now-playing view.
@@ -358,7 +360,7 @@ fn plugin_append_while_an_edit_is_on_its_way_is_kept() {
             "Tone 128"
         ]
     );
-    assert_eq!(np_notice(&f).as_deref(), Some("Removed 1 track"));
+    assert_eq!(newest_toast(&f).as_deref(), Some("Removed 1 track"));
 }
 
 #[test]

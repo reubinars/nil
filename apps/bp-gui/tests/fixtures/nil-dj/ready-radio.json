@@ -1,0 +1,51 @@
+{
+ "elements": [
+  {
+   "type": "input",
+   "id": "prompt",
+   "placeholder": "Describe a playlist…",
+   "submit_label": "Make",
+   "value": "rainy evening, slow piano"
+  },
+  {
+   "type": "row",
+   "children": [
+    {
+     "type": "button",
+     "id": "more",
+     "label": "More like this"
+    },
+    {
+     "type": "toggle",
+     "id": "radio",
+     "label": "Radio",
+     "value": true
+    }
+   ]
+  },
+  {
+   "type": "tracks",
+   "label": "rainy evening, slow piano · 3 tracks · 15 min",
+   "items": [
+    {
+     "path": "/music/Miles Davis/Kind of Blue/Blue in Green.flac",
+     "title": "Blue in Green",
+     "artist": "Miles Davis",
+     "duration_s": 300.0
+    },
+    {
+     "path": "/music/Miles Davis/Kind of Blue/Flamenco Sketches.flac",
+     "title": "Flamenco Sketches",
+     "artist": "Miles Davis",
+     "duration_s": 300.0
+    },
+    {
+     "path": "/music/Radiohead/Kid A/Everything in Its Right Place.flac",
+     "title": "Everything in Its Right Place",
+     "artist": "Radiohead",
+     "duration_s": 300.0
+    }
+   ]
+  }
+ ]
+}

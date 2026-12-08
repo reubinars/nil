@@ -46,6 +46,7 @@ impl Model {
             };
         }
         let data = SettingsData {
+            size_class: self.size_class,
             devices: &self.devices,
             selected: self.selected_device.as_ref(),
             table: self.caps_table.as_ref(),
@@ -58,6 +59,8 @@ impl Model {
                 .as_ref()
                 .map(|(folder, message)| (folder.as_str(), message.as_str())),
             plugin_panels: &self.settings_panels,
+            category: self.settings_category,
+            motion_off: self.motion_off(),
         };
         let library = LibraryData {
             folders: self.library.folders(),
@@ -69,6 +72,11 @@ impl Model {
 
     pub(super) fn settings_action(&mut self, action: SettingsAction) {
         match action {
+            SettingsAction::Category(category) => self.settings_category = category,
+            SettingsAction::SetMotionOff(off) => {
+                self.prefs.motion_off = Some(off);
+                self.save_prefs();
+            }
             SettingsAction::AddFolder => self.add_folder(),
             SettingsAction::Rescan => {
                 self.library.rescan();
@@ -129,6 +137,16 @@ impl Model {
         let _ = path;
     }
 
+    /// Whether motion is off: the Animation effects switch, or else Windows' setting.
+    pub fn motion_off(&self) -> bool {
+        self.prefs.motion_off.unwrap_or(self.system_motion_off)
+    }
+
+    /// Windows' animation setting: `true` when animations are off.
+    pub fn set_system_motion_off(&mut self, off: bool) {
+        self.system_motion_off = off;
+    }
+
     /// Whether the library has no music folder: the empty Albums page is then drawn in
     /// place of every page, to offer Add music folder.
     pub fn no_music_folders(&self) -> bool {
@@ -153,7 +171,32 @@ mod tests {
     use crate::backend::{LibrarySource, PlayerCommand, ScanStatus};
     use crate::model::AppAction;
     use crate::model::test_support::{setup, setup_picking};
+    use crate::state::settings_category::SettingsCategory;
     use crate::views::settings::SettingsAction;
+
+    #[test]
+    fn settings_open_at_audio_and_keep_the_chosen_category() {
+        let mut s = setup();
+        assert_eq!(s.model.settings_data().0.category, SettingsCategory::Audio);
+        s.act(AppAction::Settings(SettingsAction::Category(
+            SettingsCategory::Plugins,
+        )));
+        assert_eq!(
+            s.model.settings_data().0.category,
+            SettingsCategory::Plugins
+        );
+    }
+
+    #[test]
+    fn categories_step_down_and_up_and_wrap() {
+        use SettingsCategory::*;
+        assert_eq!(Audio.next(), Library);
+        assert_eq!(Library.next(), Plugins);
+        assert_eq!(Plugins.next(), About);
+        assert_eq!(About.next(), Audio);
+        assert_eq!(Audio.previous(), About);
+        assert_eq!(Plugins.previous(), Library);
+    }
 
     #[test]
     fn adding_a_folder_in_settings_adds_the_picked_folder() {

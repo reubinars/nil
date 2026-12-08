@@ -18,7 +18,7 @@ use crate::theme::{
 };
 use crate::theme::{PILL_PADDING, ROW_COLUMN_GAP, ROW_INSET, TRACK_ROW_NUMBER_GAP};
 use crate::views::bar;
-use crate::views::context_menu::{self, MenuSpec, RowAction};
+use crate::views::context_menu::{self, MenuSpec, RowAction, RowWidget};
 use crate::views::truncated;
 
 const ROW_HEIGHT: f32 = 40.0;
@@ -26,7 +26,7 @@ const NUMBER_W: f32 = 44.0;
 const DURATION_W: f32 = 60.0;
 /// The title's share of the width the title and artist split.
 const TITLE_SHARE: f32 = 0.6;
-const PILL_HEIGHT: f32 = 36.0;
+pub(crate) const PILL_HEIGHT: f32 = 36.0;
 /// How far the list scrolls per frame while a drag holds the pointer near its edge.
 const DRAG_SCROLL: f32 = 8.0;
 
@@ -85,28 +85,6 @@ pub fn cancel_drag(ctx: &Context) {
     ctx.data_mut(|d| d.remove::<Drag>(drag_id()));
 }
 
-/// Where dragging shown rows `rows` (file indices, from `shown`) to `gap` (a shown position,
-/// `0..=shown.len()`) moves them in a file of `file_len` rows: `(indices, to)` for
-/// `playlists::reorder`. Each dragged row takes the hidden rows directly after it along,
-/// up to the next shown row; `to` is the file row at the gap, or `file_len` at the end.
-pub fn drop_indices(
-    file_len: usize,
-    shown: &[usize],
-    rows: &[usize],
-    gap: usize,
-) -> (Vec<usize>, usize) {
-    let mut indices = Vec::new();
-    for &r in rows {
-        let Some(k) = shown.iter().position(|&s| s == r) else {
-            continue;
-        };
-        let end = shown.get(k + 1).copied().unwrap_or(file_len).max(r + 1);
-        indices.extend(r..end);
-    }
-    let to = shown.get(gap).copied().unwrap_or(file_len);
-    (indices, to)
-}
-
 /// The Play all / Queue all / Save as playlist pills, in a row.
 pub fn action_pills(ui: &mut Ui) -> Option<TrackListAction> {
     let mut action = None;
@@ -156,7 +134,12 @@ pub fn show(
             let resp = track_row(ui, i, row, playing, selected, draggable);
             list_rect = list_rect.union(resp.rect);
             if let (Some(s), Some(id)) = (&select, id) {
-                match context_menu::row(&resp, s.list, s.shown, id, s.selection, s.menu) {
+                let widget = RowWidget {
+                    response: &resp,
+                    title: &row.title,
+                    more_right: resp.rect.right() - ROW_INSET - DURATION_W,
+                };
+                match context_menu::row(ui, widget, s.list, s.shown, id, s.selection, s.menu) {
                     Some(RowAction::Activate(_)) => action = Some(TrackListAction::PlayFrom(i)),
                     Some(a) => action = Some(TrackListAction::Row(a)),
                     None => {}
@@ -177,7 +160,7 @@ pub fn show(
             }
         }
         // The floating bar covers the page's bottom.
-        if let Some(a) = drag.finish(ui, list_rect, rows.len(), ROW_HEIGHT, bar::HEIGHT) {
+        if let Some(a) = drag.finish(ui, list_rect, rows.len(), ROW_HEIGHT, bar::COVERED) {
             action = Some(TrackListAction::Row(a));
         }
     });
@@ -252,9 +235,25 @@ impl RowDrag {
         row_h: f32,
         covered: f32,
     ) -> Option<RowAction> {
+        let gaps: Vec<(usize, f32)> = (0..=n)
+            .map(|g| (g, list_rect.top() + g as f32 * row_h))
+            .collect();
+        self.finish_at(ui, list_rect, &gaps, row_h, covered)
+    }
+
+    /// [`RowDrag::finish`] for a list whose rows are not evenly spaced (headings between
+    /// them): `gaps` holds each gap's id and the y its line is drawn at, top to bottom.
+    pub(crate) fn finish_at(
+        self,
+        ui: &Ui,
+        list_rect: Rect,
+        gaps: &[(usize, f32)],
+        row_h: f32,
+        covered: f32,
+    ) -> Option<RowAction> {
         let d = self.drag.filter(|_| !self.started)?;
         let gap = (self.held || self.released)
-            .then(|| drag_frame(ui, list_rect, n, row_h, covered, self.held))
+            .then(|| drag_frame(ui, list_rect, gaps, row_h, covered, self.held))
             .flatten();
         // Released, or its row is gone: the drag is over.
         if !self.held {
@@ -267,13 +266,14 @@ impl RowDrag {
     }
 }
 
-/// One frame of a drag over the rows in `list_rect` (`n` rows, `row_h` apart, the window's
-/// bottom `covered` px hidden): the gap under the pointer, or `None` when it is outside the
-/// list. While `held`, draws the gap line and scrolls near the edges.
+/// One frame of a drag over the rows in `list_rect` (`gaps` their gaps' ids and ys, rows
+/// `row_h` tall, the window's bottom `covered` px hidden): the gap nearest the pointer, or
+/// `None` when it is outside the list. While `held`, draws the gap line and scrolls near
+/// the edges.
 fn drag_frame(
     ui: &Ui,
     list_rect: Rect,
-    n: usize,
+    gaps: &[(usize, f32)],
     row_h: f32,
     covered: f32,
     held: bool,
@@ -296,18 +296,19 @@ fn drag_frame(
             ui.ctx().request_repaint();
         }
     }
-    if n == 0 {
+    if gaps.len() < 2 {
         return None;
     }
     let area = list_rect.expand2(vec2(0.0, row_h / 2.0)).intersect(clip);
     if !area.contains(pos) {
         return None;
     }
-    let gap = ((pos.y - list_rect.top()) / row_h)
-        .round()
-        .clamp(0.0, n as f32) as usize;
+    // The nearest; on a tie the lower one, as rounding half a row up did.
+    let &(gap, y) = gaps
+        .iter()
+        .rev()
+        .min_by(|a, b| (a.1 - pos.y).abs().total_cmp(&(b.1 - pos.y).abs()))?;
     if held {
-        let y = list_rect.top() + gap as f32 * row_h;
         ui.painter()
             .hline(list_rect.x_range(), y, Stroke::new(DROP_LINE_WIDTH, TEXT));
     }
@@ -324,12 +325,20 @@ pub(crate) fn white_fill(hovered: bool) -> Color32 {
 }
 
 /// A round-ended button; `primary` is the white one. `label` is its accessible name.
+/// The width `pill` takes for `text`.
+pub(crate) fn pill_width(ui: &Ui, text: &str) -> f32 {
+    let galley =
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), FontId::new(PILL_SIZE, semibold()), TEXT);
+    galley.size().x + 2.0 * PILL_PADDING
+}
+
 pub(crate) fn pill(ui: &mut Ui, text: &str, label: &str, primary: bool) -> Response {
     let fg = if primary { TEXT_ON_PRIMARY } else { TEXT };
     let galley =
         ui.painter()
             .layout_no_wrap(text.to_owned(), FontId::new(PILL_SIZE, semibold()), fg);
-    let width = galley.size().x + 2.0 * PILL_PADDING;
+    let width = pill_width(ui, text);
     let (rect, resp) = ui.allocate_exact_size(vec2(width, PILL_HEIGHT), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
     let p = ui.painter();
@@ -387,7 +396,7 @@ fn track_row(
     let p = ui.painter();
     if selected {
         p.rect_filled(rect, CornerRadius::same(LIST_ROW_RADIUS), SELECTED);
-    } else if !t.missing && (resp.hovered() || now) {
+    } else if !t.missing && (context_menu::row_hovered(ui, &resp) || now) {
         p.rect_filled(rect, CornerRadius::same(LIST_ROW_RADIUS), HOVER);
     }
     let cy = rect.center().y;
@@ -443,32 +452,4 @@ fn track_row(
         );
     }
     resp
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn drop_indices_carries_hidden_followers() {
-        // A, (B), C: B is hidden.
-        assert_eq!(drop_indices(3, &[0, 2], &[0], 2), (vec![0, 1], 3));
-    }
-
-    #[test]
-    fn drop_indices_moves_c_above_a() {
-        assert_eq!(drop_indices(3, &[0, 2], &[2], 0), (vec![2], 0));
-    }
-
-    #[test]
-    fn drop_indices_carries_hidden_rows_at_the_end() {
-        // A, B, (C), (D): dragging B takes C and D with it.
-        assert_eq!(drop_indices(4, &[0, 1], &[1], 0), (vec![1, 2, 3], 0));
-    }
-
-    #[test]
-    fn drop_indices_gap_between_rows_is_the_next_shown_row() {
-        // A, (B), C, D: the gap above D is file row 3.
-        assert_eq!(drop_indices(4, &[0, 2, 3], &[0], 2), (vec![0, 1], 3));
-    }
 }

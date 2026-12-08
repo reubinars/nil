@@ -7,6 +7,8 @@ pub mod icon;
 #[cfg(windows)]
 pub mod instance;
 pub mod media_session;
+#[cfg(windows)]
+pub mod mica;
 pub mod migrate;
 pub mod model;
 pub mod paths;

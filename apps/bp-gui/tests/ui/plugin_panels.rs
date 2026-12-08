@@ -1,6 +1,7 @@
 //! Plugin panels: their elements, plugin tabs and track lists.
 
 use super::*;
+use egui::accesskit::Toggled;
 
 /// Shows `elements` as the panel of plugin "dj" and opens its tab.
 fn open_panel(f: &mut Fixture, elements: serde_json::Value) {
@@ -241,16 +242,300 @@ fn plugin_tab_shows_its_title_as_heading() {
     f.harness.get_by_role_and_label(Role::Heading, "DJ");
 }
 
+/// Shows nil-dj's tab in state `name` as the panel of plugin "dj" and opens its tab.
+fn open_nil_dj(f: &mut Fixture, name: &str) {
+    open_panel(f, nil_dj(name)["elements"].clone());
+}
+
+/// As [`open_nil_dj`] in state "ready", each track moved to a file that exists, and
+/// scrolled down to the result's buttons, which are under the hero.
+fn open_ready_with_files(f: &mut Fixture) {
+    let mut v = nil_dj("ready");
+    let items = v["elements"][2]["items"].as_array_mut().unwrap();
+    let names: Vec<String> = items
+        .iter()
+        .map(|t| t["title"].as_str().unwrap().to_owned())
+        .collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    for (t, p) in items.iter_mut().zip(real_files(f, &names)) {
+        t["path"] = serde_json::json!(p);
+    }
+    open_panel(f, v["elements"].clone());
+    wheel(f, egui::pos2(640.0, 400.0), -400.0);
+}
+
 #[test]
-fn tracks_label_is_shown_uppercased() {
+fn make_sends_the_prompt() {
     let mut f = library();
-    open_panel(
-        &mut f,
-        serde_json::json!([{"type": "tracks", "label": "Mix · 2 tracks", "items": [
-            {"path": "/m/a.flac", "title": "Song A"},
-        ]}]),
+    open_nil_dj(&mut f, "ready");
+    f.harness
+        .get_by_role_and_label(Role::Button, "Make")
+        .click();
+    f.harness.run();
+    assert_eq!(
+        f.harness.state().sent_panel_events(),
+        vec![(
+            "dj".to_owned(),
+            serde_json::json!({"id": "prompt", "value": "rainy evening, slow piano"})
+        )]
     );
-    f.harness.get_by_label("MIX · 2 TRACKS");
+}
+
+#[test]
+fn enter_in_the_prompt_sends_it() {
+    let mut f = library();
+    open_nil_dj(&mut f, "empty");
+    let field = f.harness.get_by_label("Describe a playlist…");
+    field.click();
+    field.type_text("late night jazz");
+    f.harness.run();
+    f.harness.key_press(egui::Key::Enter);
+    f.harness.run();
+    assert_eq!(
+        f.harness.state().sent_panel_events(),
+        vec![(
+            "dj".to_owned(),
+            serde_json::json!({"id": "prompt", "value": "late night jazz"})
+        )]
+    );
+}
+
+#[test]
+fn the_radio_pill_is_a_switch_that_sends_its_new_value() {
+    let mut f = library();
+    open_nil_dj(&mut f, "ready");
+    let radio = f.harness.get_by_role_and_label(Role::CheckBox, "Radio");
+    assert_eq!(radio.accesskit_node().toggled(), Some(Toggled::False));
+    radio.click();
+    f.harness.run();
+    assert_eq!(
+        f.harness.state().sent_panel_events(),
+        vec![(
+            "dj".to_owned(),
+            serde_json::json!({"id": "radio", "value": true})
+        )]
+    );
+}
+
+#[test]
+fn the_radio_pill_shows_when_radio_is_on() {
+    let mut f = library();
+    open_nil_dj(&mut f, "ready-radio");
+    let radio = f.harness.get_by_role_and_label(Role::CheckBox, "Radio");
+    assert_eq!(radio.accesskit_node().toggled(), Some(Toggled::True));
+    radio.click();
+    f.harness.run();
+    assert_eq!(
+        f.harness.state().sent_panel_events(),
+        vec![(
+            "dj".to_owned(),
+            serde_json::json!({"id": "radio", "value": false})
+        )]
+    );
+}
+
+#[test]
+fn more_like_this_is_a_pill_that_sends_its_id() {
+    let mut f = library();
+    open_nil_dj(&mut f, "ready");
+    f.harness
+        .get_by_role_and_label(Role::Button, "More like this")
+        .click();
+    f.harness.run();
+    assert_eq!(
+        f.harness.state().sent_panel_events(),
+        vec![("dj".to_owned(), serde_json::json!({"id": "more"}))]
+    );
+}
+
+#[test]
+fn while_the_model_loads_the_prompt_and_pills_are_disabled() {
+    let mut f = library();
+    // The spinner repaints forever, which `run` rejects: it joins the panel last.
+    open_panel(&mut f, serde_json::json!([]));
+    f.harness
+        .state_mut()
+        .set_panel("dj".into(), panel_of(nil_dj("model-loading")));
+    f.harness.run_steps(3);
+    f.harness.get_by_label("Loading the sound model…");
+    for (role, label) in [
+        (Role::TextInput, "Describe a playlist…"),
+        (Role::Button, "Make"),
+        (Role::Button, "More like this"),
+        (Role::CheckBox, "Radio"),
+    ] {
+        let node = f.harness.get_by_role_and_label(role, label);
+        assert!(node.accesskit_node().is_disabled(), "{label} is enabled");
+    }
+    f.harness
+        .get_by_role_and_label(Role::Button, "Make")
+        .click();
+    f.harness
+        .get_by_role_and_label(Role::CheckBox, "Radio")
+        .click();
+    f.harness.run_steps(3);
+    assert!(f.harness.state().sent_panel_events().is_empty());
+}
+
+#[test]
+fn not_indexed_says_where_to_index_and_keeps_the_prompt() {
+    let mut f = library();
+    open_nil_dj(&mut f, "not-indexed");
+    let make = f.harness.get_by_role_and_label(Role::Button, "Make");
+    assert!(!make.accesskit_node().is_disabled());
+    let text = nil_dj("not-indexed")["elements"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    f.harness.get_by_label(&text);
+}
+
+#[test]
+fn no_matches_is_said_with_no_tracks_block() {
+    let mut f = library();
+    open_nil_dj(&mut f, "no-matches");
+    f.harness.get_by_label("No matching tracks.");
+    assert!(f.harness.query_by_label("Play all").is_none());
+}
+
+#[test]
+fn a_result_is_a_playlist_block_from_the_plugin() {
+    let mut f = library();
+    open_nil_dj(&mut f, "ready");
+    f.harness.get_by_label("From dj");
+    f.harness
+        .get_by_role_and_label(Role::Heading, "rainy evening, slow piano");
+    f.harness.get_by_label("3 tracks · 15 min");
+    for title in [
+        "Blue in Green",
+        "Flamenco Sketches",
+        "Everything in Its Right Place",
+    ] {
+        f.harness.get_by_role_and_label(Role::ListItem, title);
+    }
+}
+
+#[test]
+fn a_result_plays_all_in_nil() {
+    let mut f = library();
+    open_ready_with_files(&mut f);
+    eprintln!(
+        "DBG play {:?} make {:?} sent {:?}",
+        f.harness
+            .get_by_role_and_label(Role::Button, "Play all")
+            .rect(),
+        f.harness.get_by_role_and_label(Role::Button, "Make").rect(),
+        f.player.sent().len()
+    );
+    f.harness
+        .get_by_role_and_label(Role::Button, "Play all")
+        .click();
+    f.harness.run();
+    match f.last_sent() {
+        Some(PlayerCommand::Play { items, start }) => {
+            assert_eq!(items.len(), 3);
+            assert_eq!(start, 0);
+            assert_eq!(items[1].title, "Flamenco Sketches");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(f.harness.state().sent_panel_events().is_empty());
+}
+
+#[test]
+fn a_result_queues_all_in_nil() {
+    let mut f = library();
+    open_ready_with_files(&mut f);
+    f.harness
+        .get_by_role_and_label(Role::Button, "Queue all")
+        .click();
+    f.harness.run();
+    match f.last_sent() {
+        Some(PlayerCommand::Append { items }) => assert_eq!(items.len(), 3),
+        other => panic!("{other:?}"),
+    }
+    assert!(f.harness.state().sent_panel_events().is_empty());
+}
+
+#[test]
+fn a_result_saves_as_a_playlist() {
+    let mut f = library();
+    open_ready_with_files(&mut f);
+    f.harness
+        .get_by_role_and_label(Role::Button, "Save as playlist")
+        .click();
+    f.harness.run();
+    f.harness
+        .get_by_label("Playlist name")
+        .type_text("Rainy evening");
+    f.harness.run();
+    f.harness
+        .get_by_role_and_label(Role::Button, "Save")
+        .click();
+    f.harness.run();
+    let text = std::fs::read_to_string(playlists_dir(&f).join("Rainy evening.m3u8")).unwrap();
+    assert_eq!(text.matches("#EXTINF").count(), 3);
+    assert!(f.harness.state().sent_panel_events().is_empty());
+}
+
+#[test]
+fn saving_a_result_offers_its_name() {
+    let mut f = library();
+    open_ready_with_files(&mut f);
+    f.harness
+        .get_by_role_and_label(Role::Button, "Save as playlist")
+        .click();
+    f.harness.run();
+    assert_eq!(
+        f.harness.get_by_label("Playlist name").value().as_deref(),
+        Some("rainy evening, slow piano")
+    );
+    f.harness
+        .get_by_role_and_label(Role::Button, "Save")
+        .click();
+    f.harness.run();
+    let text =
+        std::fs::read_to_string(playlists_dir(&f).join("rainy evening, slow piano.m3u8")).unwrap();
+    assert_eq!(text.matches("#EXTINF").count(), 3);
+}
+
+/// The bottom of the window's page area: the player pill floats over the rest.
+fn page_bottom(f: &Fixture) -> f32 {
+    f.harness
+        .get_by_role_and_label(Role::Group, "Now playing")
+        .rect()
+        .top()
+}
+
+#[test]
+fn at_medium_a_new_result_scrolls_into_view() {
+    let mut f = library();
+    f.harness.set_size(egui::vec2(800.0, 600.0));
+    open_nil_dj(&mut f, "empty");
+    f.harness
+        .state_mut()
+        .set_panel("dj".into(), panel_of(nil_dj("ready")));
+    f.harness.run();
+    let play = f
+        .harness
+        .get_by_role_and_label(Role::Button, "Play all")
+        .rect();
+    assert!(
+        play.bottom() <= page_bottom(&f),
+        "Play all {play:?} is out of view"
+    );
+}
+
+#[test]
+fn at_expanded_a_new_result_stays_under_the_prompt() {
+    let mut f = library();
+    open_nil_dj(&mut f, "empty");
+    f.harness
+        .state_mut()
+        .set_panel("dj".into(), panel_of(nil_dj("ready")));
+    f.harness.run();
+    let make = f.harness.get_by_role_and_label(Role::Button, "Make").rect();
+    assert!(make.top() >= 0.0, "Make {make:?} scrolled away");
 }
 
 #[test]

@@ -2,6 +2,15 @@
 
 use super::*;
 
+/// Opens the open playlist `name`'s More menu and chooses `item`.
+fn more(f: &mut Fixture, name: &str, item: &str) {
+    f.harness
+        .get_by_role_and_label(Role::Button, &format!("More options for {name}"))
+        .click();
+    f.harness.run();
+    f.menu_item(item);
+}
+
 #[test]
 fn playlists_tab_lists_saved_playlists() {
     let mut f = library();
@@ -11,7 +20,8 @@ fn playlists_tab_lists_saved_playlists() {
     tab(&mut f, "Playlists");
     let a = f.harness.get_by_label("Mix A").rect();
     let b = f.harness.get_by_label("Mix B").rect();
-    assert!(a.top() < b.top(), "Mix A first");
+    // The grid reads left to right, then top to bottom.
+    assert!((a.top(), a.left()) < (b.top(), b.left()), "Mix A first");
 }
 
 #[test]
@@ -37,26 +47,46 @@ fn playlist_play_skips_missing_files() {
 }
 
 #[test]
-fn missing_rows_are_hidden_and_counted() {
+fn playlist_shuffle_skips_missing_files() {
     let mut f = library();
     let mut files = real_files(&f, &["a", "c"]);
-    let gone = f.dir.path().join("gone.flac");
-    files.insert(1, gone.clone());
+    files.insert(1, f.dir.path().join("gone.flac"));
     save_playlist(&f, "Mix", &files);
     open_playlist(&mut f, "Mix");
-    assert!(
+    f.harness
+        .get_by_role_and_label(Role::Button, "Shuffle playlist")
+        .click();
+    f.harness.run();
+    match f.last_sent() {
+        Some(PlayerCommand::Play { items, .. }) => {
+            let mut titles: Vec<_> = items.iter().map(|i| i.title.as_str()).collect();
+            titles.sort();
+            assert_eq!(titles, ["a", "c"]);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn missing_rows_are_listed_dimmed_in_their_place_and_counted() {
+    let mut f = library();
+    let mut files = real_files(&f, &["a", "c"]);
+    files.insert(1, f.dir.path().join("gone.flac"));
+    save_playlist(&f, "Mix", &files);
+    open_playlist(&mut f, "Mix");
+    let top = |f: &Fixture, label: &str| {
         f.harness
-            .query_by_role_and_label(Role::ListItem, "gone")
-            .is_none()
-    );
-    f.harness.get_by_label("3 tracks · 1 not found");
-    // Removing another row keeps the hidden one in the file, in its place.
-    f.right_click_track("c");
-    f.menu_item("Remove from playlist");
-    assert_eq!(mix_paths(&f), vec![files[0].clone(), gone]);
-    f.harness.get_by_label("2 tracks · 1 not found");
-    f.double_click_track("a");
-    assert!(matches!(f.last_sent(), Some(PlayerCommand::Play { .. })));
+            .get_by_role_and_label(Role::ListItem, label)
+            .rect()
+            .top()
+    };
+    let gone = top(&f, "gone, not found");
+    assert!(top(&f, "a") < gone && gone < top(&f, "c"), "in its place");
+    f.harness
+        .get_by_label("3 tracks · 3 min · 1 not found · Edited just now");
+    // It does not play.
+    f.double_click_track("gone, not found");
+    assert!(f.last_sent().is_none(), "{:?}", f.last_sent());
 }
 
 #[test]
@@ -68,10 +98,7 @@ fn playlist_queue_appends() {
     f.double_click_track("So What");
     f.advance(0.4);
     open_playlist(&mut f, "Mix");
-    f.harness
-        .get_by_role_and_label(Role::Button, "Queue playlist")
-        .click();
-    f.harness.run();
+    more(&mut f, "Mix", "Add to queue");
     match f.last_sent() {
         Some(PlayerCommand::Append { items }) => assert_eq!(items.len(), 2),
         other => panic!("{other:?}"),
@@ -133,33 +160,125 @@ fn save_over_an_existing_name_asks_first() {
 }
 
 #[test]
-fn delete_asks_then_removes() {
+fn delete_removes_at_once_and_undo_brings_it_back() {
     let mut f = library();
-    let files = real_files(&f, &["a"]);
+    let files = real_files(&f, &["a", "b"]);
     save_playlist(&f, "Mix", &files);
     let file = playlists_dir(&f).join("Mix.m3u8");
+    let before = std::fs::read(&file).unwrap();
     open_playlist(&mut f, "Mix");
-    f.harness
-        .get_by_role_and_label(Role::Button, "Delete playlist")
-        .click();
-    f.harness.run();
-    f.harness.get_by_label("Delete playlist \"Mix\"?");
-    f.harness
-        .get_by_role_and_label(Role::Button, "Cancel")
-        .click();
-    f.harness.run();
-    assert!(file.exists(), "cancel keeps it");
-    f.harness
-        .get_by_role_and_label(Role::Button, "Delete playlist")
-        .click();
-    f.harness.run();
-    f.harness
-        .get_by_role_and_label(Role::Button, "Delete")
-        .click();
-    f.harness.run();
+    more(&mut f, "Mix", "Delete playlist");
     assert!(!file.exists());
     assert_eq!(f.harness.state().nav().current(), &Page::Playlists);
-    assert!(f.harness.query_by_label("Mix").is_none());
+    assert!(
+        f.harness
+            .query_by_role_and_label(Role::Button, "Mix")
+            .is_none()
+    );
+    f.harness.get_by_label("Deleted Mix");
+    f.harness
+        .get_by_role_and_label(Role::Button, "Undo")
+        .click();
+    f.harness.run();
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    f.harness.get_by_role_and_label(Role::Button, "Mix");
+}
+
+#[test]
+fn create_open_rename_delete_and_undo() {
+    let mut f = library();
+    tab(&mut f, "Playlists");
+    click_new_playlist(&mut f, "Fresh");
+    tab(&mut f, "Playlists");
+    open_playlist(&mut f, "Fresh");
+    f.harness.get_by_label("No tracks yet · Edited just now");
+    rename_open_playlist(&mut f, "Renamed");
+    assert_eq!(
+        f.harness.state().nav().current(),
+        &Page::Playlist("Renamed".into())
+    );
+    more(&mut f, "Renamed", "Delete playlist");
+    assert!(!playlists_dir(&f).join("Renamed.m3u8").exists());
+    f.harness
+        .get_by_role_and_label(Role::Button, "Undo")
+        .click();
+    f.harness.run();
+    assert!(playlists_dir(&f).join("Renamed.m3u8").exists());
+    f.harness.get_by_role_and_label(Role::Button, "Renamed");
+}
+
+#[test]
+fn the_list_is_a_grid_of_tiles_after_the_new_playlist_tile() {
+    let mut f = library();
+    let files = real_files(&f, &["a"]);
+    save_playlist(&f, "Mix A", &files);
+    save_playlist(&f, "Mix B", &files);
+    tab(&mut f, "Playlists");
+    let new = f
+        .harness
+        .get_by_role_and_label(Role::Button, "New playlist")
+        .rect();
+    let a = f
+        .harness
+        .get_by_role_and_label(Role::Button, "Mix A")
+        .rect();
+    let b = f
+        .harness
+        .get_by_role_and_label(Role::Button, "Mix B")
+        .rect();
+    // One row of square-ish tiles, left to right.
+    assert!(new.right() < a.left() && a.right() < b.left());
+    assert!((new.top() - a.top()).abs() < 1.0 && (a.top() - b.top()).abs() < 1.0);
+    assert!((a.width() - new.width()).abs() < 1.0);
+}
+
+/// The open playlist's cover and its first row.
+fn cover_and_first_row(f: &Fixture) -> (egui::Rect, egui::Rect) {
+    let cover = f
+        .harness
+        .get_by_role_and_label(Role::Image, "Cover of Mix")
+        .rect();
+    let row = f.harness.get_by_role_and_label(Role::ListItem, "a").rect();
+    (cover, row)
+}
+
+#[test]
+fn at_expanded_the_playlist_cover_sits_beside_the_rows() {
+    let mut f = fixture_sized(tracks(), egui::vec2(1280.0, 800.0), false);
+    let files = real_files(&f, &["a"]);
+    save_playlist(&f, "Mix", &files);
+    open_playlist(&mut f, "Mix");
+    let (cover, row) = cover_and_first_row(&f);
+    assert!(cover.right() < row.left(), "cover {cover:?}, row {row:?}");
+    assert!(row.top() < cover.bottom(), "cover {cover:?}, row {row:?}");
+}
+
+#[test]
+fn at_medium_the_playlist_cover_sits_above_the_rows() {
+    let mut f = fixture_sized(tracks(), egui::vec2(640.0, 800.0), false);
+    let files = real_files(&f, &["a"]);
+    save_playlist(&f, "Mix", &files);
+    open_playlist(&mut f, "Mix");
+    let (cover, row) = cover_and_first_row(&f);
+    assert!(cover.bottom() < row.top(), "cover {cover:?}, row {row:?}");
+}
+
+#[test]
+fn an_unreadable_playlist_offers_only_delete() {
+    let mut f = library();
+    std::fs::create_dir_all(playlists_dir(&f)).unwrap();
+    std::fs::write(playlists_dir(&f).join("Bad.m3u8"), [0xff, 0xfe, 0x00]).unwrap();
+    open_playlist(&mut f, "Bad");
+    assert!(
+        f.harness
+            .query_by_role_and_label(Role::Button, "Play playlist")
+            .is_none()
+    );
+    f.harness
+        .get_by_role_and_label(Role::Button, "More options for Bad")
+        .click();
+    f.harness.run();
+    assert_eq!(f.menu_labels(), ["Delete playlist"]);
 }
 
 #[test]
@@ -169,10 +288,7 @@ fn rename_changes_the_file_name() {
     save_playlist(&f, "Mix", &files);
     save_playlist(&f, "Other", &files);
     open_playlist(&mut f, "Mix");
-    f.harness
-        .get_by_role_and_label(Role::Button, "Rename playlist")
-        .click();
-    f.harness.run();
+    more(&mut f, "Mix", "Rename…");
     // Onto an existing playlist: refused, the dialog stays with the error.
     f.harness.get_by_label("Playlist name").type_text("Other");
     f.harness.run();
@@ -229,14 +345,7 @@ fn back_after_a_delete_skips_the_list_it_left() {
     let files = real_files(&f, &["a"]);
     save_playlist(&f, "Trip", &files);
     open_playlist(&mut f, "Trip");
-    f.harness
-        .get_by_role_and_label(Role::Button, "Delete playlist")
-        .click();
-    f.harness.run();
-    f.harness
-        .get_by_role_and_label(Role::Button, "Delete")
-        .click();
-    f.harness.run();
+    more(&mut f, "Trip", "Delete playlist");
     assert_eq!(f.harness.state().nav().current(), &Page::Playlists);
     f.harness.get_by_label("Back").click();
     f.harness.run();
@@ -511,10 +620,11 @@ fn plugin_save_of_a_new_name_refreshes_the_playlist_list() {
 }
 
 fn rename_open_playlist(f: &mut Fixture, to: &str) {
-    f.harness
-        .get_by_role_and_label(Role::Button, "Rename playlist")
-        .click();
-    f.harness.run();
+    let name = match f.harness.state().nav().current() {
+        Page::Playlist(name) => name.clone(),
+        other => panic!("no playlist open: {other:?}"),
+    };
+    more(f, &name, "Rename…");
     f.harness.get_by_label("Playlist name").focus();
     f.harness.run();
     f.harness.key_press_modifiers(CTRL, egui::Key::A);
@@ -557,17 +667,51 @@ fn playing_now_ends_when_the_playlist_is_deleted() {
         .get_by_role_and_label(Role::Button, "Play playlist")
         .click();
     f.harness.run();
-    f.harness
-        .get_by_role_and_label(Role::Button, "Delete playlist")
-        .click();
-    f.harness.run();
-    f.harness
-        .get_by_role_and_label(Role::Button, "Delete")
-        .click();
-    f.harness.run();
+    more(&mut f, "Mix", "Delete playlist");
     save_playlist(&f, "Mix", &files);
     tab(&mut f, "Playlists");
     f.harness.get_by_role_and_label(Role::Button, "Mix").click();
     f.harness.run();
     assert!(f.harness.query_by_label(PLAYING_NOW).is_none());
+}
+
+#[test]
+fn the_playlist_pages_stay_on_the_pixel_grid() {
+    // The fluid grid's gaps are fractional at both widths.
+    for size in [egui::vec2(1280.0, 800.0), egui::vec2(640.0, 800.0)] {
+        let mut f = fixture_sized(tracks(), size, false);
+        let files = real_files(&f, &["a", "b", "c"]);
+        save_playlist(&f, "Mix", &files);
+        save_playlist(&f, "Empty", &[]);
+        tab(&mut f, "Playlists");
+        assert_on_pixel_grid(&f.harness);
+        open_playlist(&mut f, "Mix");
+        assert_on_pixel_grid(&f.harness);
+    }
+}
+
+/// A mosaic of several covers loads each once: the page settles instead of reloading
+/// one cover after another.
+#[test]
+fn a_playlist_page_with_several_covers_settles() {
+    let mut f = library();
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([9, 9, 9, 255]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    for album in f.lib.albums(None) {
+        f.lib.set_art(album.id, png.get_ref().clone());
+    }
+    let paths = [
+        PathBuf::from("/music/Miles Davis/Kind of Blue/So What.flac"),
+        PathBuf::from("/music/Radiohead/Kid A/Everything in Its Right Place.flac"),
+        PathBuf::from("/music/Test Artist/Test Tones/Tone 256.dsf"),
+    ];
+    save_playlist(&f, "Mix", &paths);
+    // `run` panics if the page never stops repainting.
+    open_playlist(&mut f, "Mix");
+    for _ in 0..20 {
+        f.harness.run();
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }

@@ -37,12 +37,14 @@ const RING_Y: f32 = 23.0;
 const L_X: f32 = 108.0;
 const L_TOP: f32 = 14.0;
 
-/// The wordmark `height` px tall, labelled "nil" for screen readers.
-pub fn show(ui: &mut Ui, height: f32) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(height * ASPECT, height), Sense::hover());
+/// The wordmark `height` px tall in the middle of `rect`, labelled "nil" for screen
+/// readers.
+pub fn show_in(ui: &mut Ui, rect: Rect, height: f32) -> Response {
+    let resp = ui.interact(rect, ui.scope_id().with("wordmark"), Sense::hover());
     resp.widget_info(|| WidgetInfo::labeled(Role::Image, true, "nil"));
     if ui.is_rect_visible(rect) {
-        paint(ui.painter(), rect, TEXT);
+        let mark = Rect::from_center_size(rect.center(), vec2(height * ASPECT, height));
+        paint(ui.painter(), mark, TEXT);
     }
     resp
 }

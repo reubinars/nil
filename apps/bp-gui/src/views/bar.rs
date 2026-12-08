@@ -1,6 +1,7 @@
-//! The now-playing bar, floating over the bottom of the page on a neutral wash: cover,
-//! title and artist (click for the now-playing view); the transport and seek line; the
-//! badge, the source format and the device button.
+//! The player pill, floating centred over the foot of the page: the playing track's
+//! art, title and artist (click for Now Playing); the seek line with its times; the
+//! transport; and the device button, which opens the device list. The badge and the
+//! signal path are in the device list.
 
 use std::time::Duration;
 
@@ -11,23 +12,23 @@ use egui::{
 
 use crate::art::{ArtKind, ArtLoader};
 use crate::backend::{Album, QueueItem};
-use crate::fmt::{device_label, duration, long_source, short_format};
-use crate::state::now_playing::{Badge, NowPlaying};
-use crate::state::spectrum::BANDS;
-use crate::theme::BORDER_WIDTH;
+use crate::fmt::{duration, short_format};
+use crate::state::now_playing::NowPlaying;
+use crate::state::size_class::SizeClass;
 use crate::theme::{
-    BAR_ART_GAP, BAR_ARTIST_GAP, BAR_BADGE_LINE_GAP, BAR_BADGE_PADDING, BAR_CENTRE_GAP,
-    BAR_RIGHT_GAP, BAR_TIME_GAP, BAR_TITLE_GAP, BAR_TRANSPORT_GAP, FATAL_LINE_PADDING,
-    FATAL_RETRY_INSET, NOTICE_UNDO_GAP,
+    ART_PLACEHOLDER, BAR_SEEK_RADIUS, BORDER_WIDTH, FATAL_LINE, FATAL_LINE_PADDING,
+    FATAL_LINE_SIZE, FATAL_LINE_TEXT, FATAL_RETRY_INSET, RETRY_BORDER, RETRY_FILL, RETRY_TEXT,
+    TEXT, TEXT_2, TEXT_3, WIDGET_RADIUS, paint_focus_ring, semibold,
 };
-use crate::theme::{BAR_ART_RADIUS, BAR_SEEK_RADIUS, BAR_SIDE_PAD};
 use crate::theme::{
-    BAR_BADGE_SIZE, BAR_FORMAT_SIZE, BAR_IDLE_SIZE, BAR_NOTICE_SIZE, BAR_SECONDARY_SIZE,
-    BAR_TIME_SIZE, BAR_TITLE_SIZE, BAR_WASH, DEVICE_BUTTON_SIZE, FATAL_LINE, FATAL_LINE_SIZE,
-    FATAL_LINE_TEXT, RETRY_BORDER, RETRY_FILL, RETRY_TEXT, SEEK_TRACK_BAR, SIGNAL_PATH_SIZE,
-    TAG_RADIUS, TEXT, TEXT_2, TEXT_3, TEXT_ON_PRIMARY, TRANSPORT_HOVER, WIDGET_RADIUS, semibold,
+    PLAYER_PILL_CLEARANCE_GAP, PLAYER_PILL_FILL, PLAYER_PILL_FOOT_GAP, PLAYER_PILL_GAP,
+    PLAYER_PILL_HOVER, PLAYER_PILL_OUTLINE, PLAYER_PILL_PADDING, PLAYER_PILL_PADDING_RIGHT,
+    PLAYER_PILL_SECONDARY_SIZE, PLAYER_PILL_SEEK_MARGIN, PLAYER_PILL_SEEK_TRACK,
+    PLAYER_PILL_SHADOW, PLAYER_PILL_SIDE_GAP, PLAYER_PILL_TITLE_SIZE, player_pill_meta_width,
+    player_pill_seek_width, player_pill_seek_width_medium,
 };
-use crate::views::{paint_art_rounded, spectrum, text_at, truncated};
+use crate::views::cover_flight::{self, Landing};
+use crate::views::{paint_art_rounded, text_at, truncated};
 
 /// The knob on the seek line while it is hovered or dragged.
 const SEEK_KNOB_RADIUS: f32 = 6.0;
@@ -35,76 +36,39 @@ const SEEK_KNOB_RADIUS: f32 = 6.0;
 const DAC_ICON_RING: f32 = 2.6;
 const DAC_ICON_STROKE: f32 = 1.3;
 
-/// Height of the controls row, at the window bottom.
-pub const HEIGHT: f32 = 76.0;
-/// Paints the wash: clear at the top of `rect`, near-black at the window bottom.
-pub fn wash(p: &egui::Painter, rect: Rect) {
-    crate::views::gradient_rect(p, rect, Color32::TRANSPARENT, BAR_WASH);
-}
-
-/// Height of the wash that fades the page out under the controls.
-pub const WASH: f32 = 132.0;
-/// Space pages leave at their end so their last row scrolls clear of the controls.
-pub const CLEARANCE: f32 = HEIGHT + 24.0;
-const LEFT_W: f32 = 300.0;
-const RIGHT_W: f32 = 400.0;
-const ART: f32 = 52.0;
-const BUTTON: f32 = 30.0;
-const DISC: f32 = 38.0;
-const SEEK_MAX: f32 = 520.0;
-/// The mini spectrum, left of the badge.
-const SPECTRUM_W: f32 = 120.0;
-const SPECTRUM_H: f32 = 30.0;
-/// Narrowest centre (transport and seek line) the mini spectrum may leave.
-const MIN_CENTRE: f32 = 240.0;
-/// The widest the device name, a seek time and the format line under the badge may
-/// run before they are cut.
-const DEVICE_NAME_MAX_W: f32 = 140.0;
+/// The playing track's art, a circle.
+const ART: f32 = 40.0;
+/// The pill's height.
+pub const HEIGHT: f32 = ART + PLAYER_PILL_PADDING * 2.0;
+/// What the pill covers of the window's foot: itself and the gap under it.
+pub const COVERED: f32 = HEIGHT + PLAYER_PILL_FOOT_GAP;
+/// Space pages leave at their end so their last row scrolls clear of the pill.
+pub const CLEARANCE: f32 = COVERED + PLAYER_PILL_CLEARANCE_GAP;
+/// Previous, Next and the device button; and the play/pause button.
+const BUTTON: f32 = 36.0;
+const PLAY: f32 = 40.0;
+/// The transport's glyphs in the pill, against Now Playing's.
+const PLAY_GLYPH_SCALE: f32 = 1.5;
+const SKIP_GLYPH_SCALE: f32 = 1.25;
+/// The seek line's hit area, its line at rest (the 4 px line shows under the pointer),
+/// and the room each time takes.
+const SEEK_HIT_H: f32 = 24.0;
+const SEEK_REST_H: f32 = 2.0;
+const TIME_W: f32 = 30.0;
+/// The widest a seek time may run in Now Playing before it is cut.
 pub(crate) const TIME_MAX_W: f32 = 60.0;
-const FORMAT_LINE_MAX_W: f32 = 200.0;
-/// A notice's Undo button: the width it takes, its gap included, and its height.
-pub(crate) const UNDO_W: f32 = 48.0;
-pub(crate) const UNDO_H: f32 = 18.0;
-
-/// A notice's Undo button, after the notice's text that ends at `text_right`, centred on
-/// the notice's line at `line_y`.
-pub(crate) fn undo_rect(text_right: f32, line_y: f32) -> Rect {
-    Rect::from_min_size(
-        Pos2::new(text_right + NOTICE_UNDO_GAP, line_y - UNDO_H / 2.0),
-        vec2(UNDO_W - NOTICE_UNDO_GAP, UNDO_H),
-    )
-}
-/// The fatal error line's height, and its widest: a little wider than the seek line.
+/// The fatal error line's height.
 pub(crate) const FATAL_H: f32 = 34.0;
-const FATAL_MAX: f32 = SEEK_MAX + 80.0;
 /// The fatal error line's Retry button.
 const RETRY_W: f32 = 64.0;
 const RETRY_H: f32 = 22.0;
 /// The room the fatal line's text leaves: left of it and before Retry.
 const FATAL_TEXT_ROOM: f32 = 2.0 * FATAL_LINE_PADDING;
-/// The transport's centre and the seek line's, from the bar's top.
-const TRANSPORT_Y: f32 = 26.0;
-const SEEK_Y: f32 = 58.0;
-/// The row of times and the seek line between them, and the seek line's hit area.
-const TIMES_ROW_H: f32 = 14.0;
-const SEEK_HIT_H: f32 = 12.0;
 /// The 4 px progress line.
-const SEEK_LINE_H: f32 = 4.0;
-/// The device button, and its width besides the name: the icon before it and the
-/// chevron after.
-const DEVICE_H: f32 = 36.0;
-const DEVICE_CHROME_W: f32 = DEVICE_NAME_X + 2.0 * DEVICE_CHEVRON_X;
-/// The DAC icon's centre from the device button's left, its box, and its ring from
-/// the box's centre.
-const DAC_ICON_X: f32 = 18.0;
+pub(crate) const SEEK_LINE_H: f32 = 4.0;
+/// The DAC icon's box, and its ring from the box's centre.
 const DAC_ICON: Vec2 = vec2(11.0, 15.0);
 const DAC_RING_OFFSET: Vec2 = vec2(0.0, 2.0);
-/// Where the device name starts, from the button's left.
-const DEVICE_NAME_X: f32 = 32.0;
-/// The chevron's centre from the button's right, and its points from that centre.
-const DEVICE_CHEVRON_X: f32 = 13.0;
-const DEVICE_CHEVRON: [Vec2; 3] = [vec2(-4.0, -2.0), vec2(0.0, 2.0), vec2(4.0, -2.0)];
-const DEVICE_CHEVRON_STROKE: f32 = 1.5;
 /// Half a transport glyph's height, and the width of a bar in Pause, Previous and Next.
 const GLYPH_HALF_H: f32 = 6.0;
 const GLYPH_BAR_W: f32 = 2.0;
@@ -123,16 +87,12 @@ const DAC_ICON_RADIUS: u8 = 2;
 
 pub struct BarData<'a> {
     pub np: &'a NowPlaying,
-    /// Player-clock time, for the notice expiry.
-    pub now: Duration,
     /// The playing track's album.
     pub album: Option<Album>,
     /// The selected device's name.
     pub device: Option<&'a str>,
-    /// Mini spectrum levels while playing.
-    pub spectrum: Option<[f32; BANDS / 2]>,
-    /// The app's own notice and whether it offers Undo; it wins over the player's.
-    pub notice: Option<(&'a str, bool)>,
+    /// The window's size class.
+    pub size_class: SizeClass,
 }
 
 pub enum BarAction {
@@ -142,25 +102,14 @@ pub enum BarAction {
     Seek(Duration),
     Retry,
     OpenNowPlaying,
-    /// The notice's Undo button.
-    Undo,
 }
 
 pub struct BarOutput {
     pub action: Option<BarAction>,
     /// The device button; the device list anchors to it.
     pub device_button: Response,
-    /// Ids of the focusable bar controls; arrow keys seek while one of them has focus.
+    /// Ids of the focusable pill controls; arrow keys seek while one of them has focus.
     pub controls: Vec<Id>,
-}
-
-/// The badge's text and fill colours: plain white text whether or not the output is
-/// bit-perfect; the words tell them apart.
-pub(crate) fn badge_colors(b: &Badge) -> (Color32, Color32) {
-    match b {
-        Badge::BitPerfect | Badge::NotBitPerfect { .. } => (TEXT, Color32::TRANSPARENT),
-        Badge::Opening | Badge::Idle => (TEXT_3, Color32::TRANSPARENT),
-    }
 }
 
 /// `FLAC 24/192`, `DSF DSD64`, `AAC/44.1`.
@@ -172,231 +121,206 @@ pub(crate) fn format_line(item: &QueueItem) -> String {
     }
 }
 
-/// `FLAC 24bit 192.0kHz ▸ DAC A 32bit ▸ Exclusive ▸ Bit-perfect`.
-pub(crate) fn signal_path(np: &NowPlaying, item: &QueueItem, device: &str) -> String {
-    // Until `TrackStarted`, the path may still be the previous track's.
-    let head = match np.path.as_ref().filter(|p| p.source == item.source) {
-        Some(path) => format!(
-            "{} ▸ {} ▸ Exclusive",
-            long_source(&path.source),
-            device_label(device, path)
-        ),
-        None => format!("{} ▸ {device} ▸ Exclusive", long_source(&item.source)),
-    };
-    match &np.badge {
-        Badge::BitPerfect => format!("{head} ▸ Bit-perfect"),
-        Badge::NotBitPerfect { cause } => format!("{head} ▸ Not bit-perfect: {cause}"),
-        Badge::Opening | Badge::Idle => head,
+/// The widths of the pill's parts, left to right, in a window `window_width` wide.
+struct Widths {
+    meta: f32,
+    /// The seek line with its times, or the fatal error line in place of it and the
+    /// transport.
+    seek: Option<f32>,
+    fatal: Option<f32>,
+}
+
+impl Widths {
+    fn new(data: &BarData, window_width: f32) -> Self {
+        let seek = match data.size_class {
+            SizeClass::Expanded => player_pill_seek_width(window_width),
+            SizeClass::Medium => player_pill_seek_width_medium(window_width),
+        } + 2.0 * PLAYER_PILL_SEEK_MARGIN;
+        let loaded = data.np.current_item().is_some();
+        let mut w = Self {
+            meta: player_pill_meta_width(window_width),
+            seek: (loaded && data.np.fatal.is_none()).then_some(seek),
+            fatal: data
+                .np
+                .fatal
+                .as_ref()
+                .map(|_| seek + PLAYER_PILL_GAP + transport()),
+        };
+        // A narrow window takes the room from the title and artist.
+        let over = w.total() - (window_width - 2.0 * PLAYER_PILL_SIDE_GAP);
+        if over > 0.0 {
+            w.meta = (w.meta - over).max(0.0);
+        }
+        w
+    }
+
+    fn total(&self) -> f32 {
+        let middle = match (self.seek, self.fatal) {
+            (_, Some(fatal)) => fatal,
+            (Some(seek), None) => seek + PLAYER_PILL_GAP + transport(),
+            (None, None) => transport(),
+        };
+        PLAYER_PILL_PADDING
+            + ART
+            + PLAYER_PILL_GAP
+            + self.meta
+            + PLAYER_PILL_GAP
+            + middle
+            + PLAYER_PILL_GAP
+            + BUTTON
+            + PLAYER_PILL_PADDING_RIGHT
     }
 }
 
+/// Previous, play/pause and Next with the gaps between them.
+fn transport() -> f32 {
+    BUTTON + PLAYER_PILL_GAP + PLAY + PLAYER_PILL_GAP + BUTTON
+}
+
+/// Where the pill sits in `screen`: centred, a little above the window's foot.
+pub fn rect(data: &BarData, screen: Rect) -> Rect {
+    let w = Widths::new(data, screen.width()).total();
+    Rect::from_min_size(
+        Pos2::new(screen.center().x - w / 2.0, screen.bottom() - COVERED),
+        vec2(w, HEIGHT),
+    )
+}
+
+/// Draws the pill in the `ui`'s whole rect, which [`rect`] placed.
 pub fn show(ui: &mut Ui, data: &BarData, art: &mut ArtLoader) -> BarOutput {
-    let (full, group) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+    let pill = ui.max_rect();
+    let group = ui.allocate_rect(pill, Sense::hover());
     group.widget_info(|| WidgetInfo::labeled(Role::Group, true, "Now playing"));
+    let widths = Widths::new(data, ui.ctx().content_rect().width());
     let np = data.np;
     let mut action = None;
+    let mut controls = Vec::new();
     let item = np.current_item();
     let device_name = data.device.unwrap_or("No device");
-    let cy = full.center().y;
+    let cy = pill.center().y;
+    {
+        let p = ui.painter();
+        let radius = CornerRadius::from(HEIGHT / 2.0);
+        p.add(PLAYER_PILL_SHADOW.as_shape(pill, radius));
+        p.rect_filled(pill, radius, PLAYER_PILL_FILL);
+        p.rect_stroke(
+            pill,
+            radius,
+            Stroke::new(BORDER_WIDTH, PLAYER_PILL_OUTLINE),
+            StrokeKind::Inside,
+        );
+    }
+    let mut x = pill.left() + PLAYER_PILL_PADDING;
+    let mut take = |w: f32| {
+        let r = Rect::from_min_max(Pos2::new(x, pill.top()), Pos2::new(x + w, pill.bottom()));
+        x += w + PLAYER_PILL_GAP;
+        r
+    };
 
-    // Left: cover, title and artist; opens the now-playing view.
-    let left = Rect::from_min_size(
-        Pos2::new(full.left() + BAR_SIDE_PAD, full.top()),
-        vec2(LEFT_W, full.height()),
-    );
-    let text_x = left.left() + ART + BAR_ART_GAP;
-    let text_w = left.right() - text_x;
-    if let Some(item) = item {
-        let open = ui.interact(left, ui.scope_id().with("open_now_playing"), Sense::click());
-        open.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Open now playing"));
-        if open.clicked() {
-            action = Some(BarAction::OpenNowPlaying);
-        }
-        let art_rect = Rect::from_min_size(Pos2::new(left.left(), cy - ART / 2.0), vec2(ART, ART));
-        if let Some(album) = &data.album {
+    // The art, title and artist: one button that opens Now Playing.
+    let art_rect = Rect::from_center_size(take(ART).center(), vec2(ART, ART));
+    let meta = take(widths.meta);
+    match (item, &data.album) {
+        (Some(_), Some(album)) => {
             let state = art.texture(ui.ctx(), album.id, ArtKind::Thumb);
-            paint_art_rounded(ui.painter(), art_rect, &state, &album.title, BAR_ART_RADIUS);
+            paint_art_rounded(ui.painter(), art_rect, &state, &album.title, ART / 2.0);
+        }
+        _ => {
+            ui.painter()
+                .circle_filled(art_rect.center(), ART / 2.0, ART_PLACEHOLDER);
+        }
+    }
+    if let Some(item) = item {
+        let open_rect =
+            Rect::from_min_max(art_rect.min, Pos2::new(meta.right(), art_rect.bottom()));
+        let open = ui.interact(
+            open_rect,
+            ui.scope_id().with("open_now_playing"),
+            Sense::click(),
+        );
+        open.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Open now playing"));
+        if open.has_focus() {
+            paint_focus_ring(ui.painter(), open_rect, ART / 2.0);
+        }
+        controls.push(open.id);
+        if open.clicked() {
+            // The art flies from here to Now Playing's cover.
+            if let Some(album) = &data.album {
+                cover_flight::fly(ui.ctx(), Landing::NowPlaying, album.id, art_rect);
+            }
+            action = Some(BarAction::OpenNowPlaying);
         }
         let title = truncated(
             ui,
             &item.title,
-            FontId::new(BAR_TITLE_SIZE, semibold()),
+            FontId::new(PLAYER_PILL_TITLE_SIZE, semibold()),
             TEXT,
-            text_w,
+            meta.width(),
         );
-        let title_h = title.size().y;
-        text_at(ui, Pos2::new(text_x, cy - title_h - BAR_TITLE_GAP), title);
-        if let Some(album) = &data.album {
-            let sub = truncated(
+        let artist = data.album.as_ref().map(|album| {
+            truncated(
                 ui,
-                &format!("{} · {}", album.artist, album.title),
-                FontId::proportional(BAR_SECONDARY_SIZE),
+                &album.artist,
+                FontId::proportional(PLAYER_PILL_SECONDARY_SIZE),
                 TEXT_2,
-                text_w,
-            );
-            text_at(ui, Pos2::new(text_x, cy + BAR_ARTIST_GAP), sub);
+                meta.width(),
+            )
+        });
+        let h = title.size().y + artist.as_ref().map_or(0.0, |a| a.size().y);
+        let top = cy - h / 2.0;
+        let title_h = title.size().y;
+        text_at(ui, Pos2::new(meta.left(), top), title);
+        if let Some(artist) = artist {
+            text_at(ui, Pos2::new(meta.left(), top + title_h), artist);
         }
     } else {
         let idle = truncated(
             ui,
             &format!("{device_name} · Idle"),
-            FontId::monospace(BAR_IDLE_SIZE),
+            FontId::proportional(PLAYER_PILL_SECONDARY_SIZE),
             TEXT_2,
-            text_w,
+            meta.width(),
         );
         let h = idle.size().y;
-        text_at(ui, Pos2::new(text_x, cy - h / 2.0), idle);
+        text_at(ui, Pos2::new(meta.left(), cy - h / 2.0), idle);
     }
 
-    // Right: mini spectrum, badge and format, device button.
-    let right = Rect::from_min_max(
-        Pos2::new(full.right() - BAR_SIDE_PAD - RIGHT_W, full.top()),
-        Pos2::new(full.right() - BAR_SIDE_PAD, full.bottom()),
-    );
-    let name = truncated(
-        ui,
-        device_name,
-        FontId::proportional(DEVICE_BUTTON_SIZE),
-        TEXT,
-        DEVICE_NAME_MAX_W,
-    );
-    let dev_w = name.size().x + DEVICE_CHROME_W;
-    let dev_rect = Rect::from_min_size(
-        Pos2::new(right.right() - dev_w, cy - DEVICE_H / 2.0),
-        vec2(dev_w, DEVICE_H),
-    );
-    let device_button = device_button(ui, dev_rect, device_name, name);
-    let mut controls = vec![device_button.id];
-    let badge_right = dev_rect.left() - BAR_RIGHT_GAP;
-    // Left edge of what the right side draws; the centre stays clear of it.
-    let mut occupied = dev_rect.left();
-    if let Some(item) = item {
-        let badge_left = badge_block(ui, badge_right, cy, np, item, device_name);
-        occupied = occupied.min(badge_left);
-        let spectrum_left = badge_left - BAR_RIGHT_GAP - SPECTRUM_W;
-        // Shown only where the transport and seek line keep their room.
-        if let Some(levels) = &data.spectrum
-            && spectrum_left - BAR_CENTRE_GAP >= left.right() + BAR_CENTRE_GAP + MIN_CENTRE
-        {
-            let rect = Rect::from_min_size(
-                Pos2::new(spectrum_left, cy - SPECTRUM_H / 2.0),
-                vec2(SPECTRUM_W, SPECTRUM_H),
-            );
-            spectrum::show(ui, rect, levels, spectrum::Style::Mini);
-            occupied = spectrum_left;
-        }
-    }
-
-    // Centre: transport over the seek line, or the fatal error line.
-    let centre = Rect::from_min_max(
-        Pos2::new(left.right() + BAR_CENTRE_GAP, full.top()),
-        Pos2::new(right.left().min(occupied) - BAR_CENTRE_GAP, full.bottom()),
-    );
-    if let Some(message) = &np.fatal {
-        let w = centre.width().min(FATAL_MAX);
-        let rect = Rect::from_center_size(centre.center(), vec2(w, FATAL_H));
+    if let (Some(message), Some(w)) = (&np.fatal, widths.fatal) {
+        let rect = Rect::from_center_size(take(w).center(), vec2(w, FATAL_H));
         if fatal_line(ui, rect, message) {
             action = Some(BarAction::Retry);
         }
-        return BarOutput {
-            action,
-            device_button,
-            controls,
-        };
-    }
-    let row_y = full.top() + TRANSPORT_Y;
-    let mid = centre.center().x;
-    let playing = np.is_playing();
-    let (play_icon, play_label) = if playing {
-        (Icon::Pause, "Pause")
     } else {
-        (Icon::Play, "Play")
-    };
-    let buttons = [
-        (
-            mid - DISC / 2.0 - BAR_TRANSPORT_GAP - BUTTON / 2.0,
-            Icon::Previous,
-            "Previous",
-            BarAction::Previous,
-            false,
-        ),
-        (mid, play_icon, play_label, BarAction::PlayPause, true),
-        (
-            mid + DISC / 2.0 + BAR_TRANSPORT_GAP + BUTTON / 2.0,
-            Icon::Next,
-            "Next",
-            BarAction::Next,
-            false,
-        ),
-    ];
-    for (x, icon, label, a, disc) in buttons {
-        let side = if disc { DISC } else { BUTTON };
-        let rect = Rect::from_center_size(Pos2::new(x, row_y), vec2(side, side));
-        let resp = icon_button(ui, rect, icon, label, disc);
-        controls.push(resp.id);
-        if resp.clicked() {
-            action = Some(a);
+        if let (Some(item), Some(w)) = (item, widths.seek) {
+            let seek = take(w).shrink2(vec2(PLAYER_PILL_SEEK_MARGIN, 0.0));
+            if let Some(to) = seek_with_times(ui, seek, np, item, data.size_class) {
+                action = Some(BarAction::Seek(to));
+            }
+            controls.push(seek_id(ui));
+        }
+        let (play_icon, play_label) = if np.is_playing() {
+            (Icon::Pause, "Pause")
+        } else {
+            (Icon::Play, "Play")
+        };
+        let buttons = [
+            (BUTTON, Icon::Previous, "Previous", BarAction::Previous),
+            (PLAY, play_icon, play_label, BarAction::PlayPause),
+            (BUTTON, Icon::Next, "Next", BarAction::Next),
+        ];
+        for (side, icon, label, a) in buttons {
+            let rect = Rect::from_center_size(take(side).center(), vec2(side, side));
+            let resp = player_pill_button(ui, rect, icon, label);
+            controls.push(resp.id);
+            if resp.clicked() {
+                action = Some(a);
+            }
         }
     }
 
-    let line_y = full.top() + SEEK_Y;
-    let mono = FontId::monospace(BAR_TIME_SIZE);
-    let own = data.notice;
-    if let Some((notice, undo)) = own.or_else(|| np.notice_text(data.now).map(|t| (t, false))) {
-        let undo_w = if undo { UNDO_W } else { 0.0 };
-        let g = truncated(
-            ui,
-            notice,
-            FontId::monospace(BAR_NOTICE_SIZE),
-            TEXT_2,
-            centre.width() - undo_w,
-        );
-        let total = g.size().x + undo_w;
-        let left = mid - total / 2.0;
-        let pos = Pos2::new(left, line_y - g.size().y / 2.0);
-        let text_w = g.size().x;
-        text_at(ui, pos, g);
-        if undo {
-            let rect = undo_rect(left + text_w, line_y);
-            let resp = ui.interact(rect, ui.scope_id().with("Undo"), Sense::click());
-            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Undo"));
-            let color = if resp.hovered() { TEXT } else { TEXT_2 };
-            let u = truncated(
-                ui,
-                "Undo",
-                FontId::monospace(BAR_NOTICE_SIZE),
-                color,
-                rect.width(),
-            );
-            text_at(ui, Pos2::new(rect.left(), line_y - u.size().y / 2.0), u);
-            controls.push(resp.id);
-            if resp.clicked() {
-                action = Some(BarAction::Undo);
-            }
-        }
-    } else if let Some(item) = item {
-        let total = np.duration.unwrap_or(item.duration);
-        let w = centre.width().min(SEEK_MAX);
-        let row = Rect::from_center_size(Pos2::new(mid, line_y), vec2(w, TIMES_ROW_H));
-        let pos = truncated(ui, &duration(np.position), mono.clone(), TEXT_2, TIME_MAX_W);
-        let end = truncated(ui, &duration(total), mono, TEXT_2, TIME_MAX_W);
-        let pos_w = pos.size().x;
-        let end_w = end.size().x;
-        let h = pos.size().y;
-        text_at(ui, Pos2::new(row.left(), line_y - h / 2.0), pos);
-        text_at(ui, Pos2::new(row.right() - end_w, line_y - h / 2.0), end);
-        let seek_rect = Rect::from_min_max(
-            Pos2::new(row.left() + pos_w + BAR_TIME_GAP, line_y - SEEK_HIT_H / 2.0),
-            Pos2::new(
-                row.right() - end_w - BAR_TIME_GAP,
-                line_y + SEEK_HIT_H / 2.0,
-            ),
-        );
-        controls.push(seek_id(ui));
-        if let Some(to) = seek_line(ui, seek_rect, np.position, total, SEEK_TRACK_BAR) {
-            action = Some(BarAction::Seek(to));
-        }
-    }
+    let dev_rect = Rect::from_center_size(take(BUTTON).center(), vec2(BUTTON, BUTTON));
+    let device_button = device_button(ui, dev_rect, device_name);
+    controls.push(device_button.id);
     BarOutput {
         action,
         device_button,
@@ -404,82 +328,56 @@ pub fn show(ui: &mut Ui, data: &BarData, art: &mut ArtLoader) -> BarOutput {
     }
 }
 
-/// The badge over the format line, right-aligned at `right`; returns its left edge. The
-/// badge's tooltip is the full signal path.
-fn badge_block(
+/// The elapsed time, the seek line and the length; a Medium window shows the line
+/// alone. Returns the seek target.
+fn seek_with_times(
     ui: &mut Ui,
-    right: f32,
-    cy: f32,
+    rect: Rect,
     np: &NowPlaying,
     item: &QueueItem,
-    device: &str,
-) -> f32 {
-    let (fg, bg) = badge_colors(&np.badge);
-    let mono = FontId::monospace(BAR_FORMAT_SIZE);
-    let second = if np.underruns > 0 {
-        format!("underruns: {}", np.underruns)
-    } else {
-        format_line(item)
-    };
-    let second = truncated(ui, &second, mono, TEXT_2, FORMAT_LINE_MAX_W);
-    let second_w = second.size().x;
-    text_at(
-        ui,
-        Pos2::new(right - second_w, cy + BAR_BADGE_LINE_GAP),
-        second,
-    );
-    let text = match &np.badge {
-        Badge::Idle => return right - second_w,
-        Badge::Opening => "—",
-        Badge::BitPerfect => "Bit-perfect",
-        Badge::NotBitPerfect { .. } => "Not bit-perfect",
-    };
-    let galley =
-        ui.painter()
-            .layout_no_wrap(text.to_owned(), FontId::new(BAR_BADGE_SIZE, semibold()), fg);
-    let pad = if bg == Color32::TRANSPARENT {
-        0.0
-    } else {
-        BAR_BADGE_PADDING.x
-    };
-    let w = galley.size().x + pad * 2.0;
-    let rect = Rect::from_min_size(
-        Pos2::new(
-            right - w,
-            cy - BAR_BADGE_LINE_GAP - galley.size().y - 2.0 * BAR_BADGE_PADDING.y,
-        ),
-        vec2(w, galley.size().y + 2.0 * BAR_BADGE_PADDING.y),
-    );
-    let resp = ui.allocate_rect(rect, Sense::hover());
-    resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
-    let p = ui.painter();
-    if bg != Color32::TRANSPARENT {
-        p.rect_filled(rect, CornerRadius::same(TAG_RADIUS), bg);
+    size_class: SizeClass,
+) -> Option<Duration> {
+    let total = np.duration.unwrap_or(item.duration);
+    let cy = rect.center().y;
+    let mut line = rect;
+    if size_class == SizeClass::Expanded {
+        let mono = FontId::monospace(PLAYER_PILL_SECONDARY_SIZE);
+        let pos = truncated(ui, &duration(np.position), mono.clone(), TEXT_2, TIME_W);
+        let end = truncated(ui, &duration(total), mono, TEXT_3, TIME_W);
+        let h = pos.size().y;
+        let pos_x = rect.left() + TIME_W - pos.size().x;
+        text_at(ui, Pos2::new(pos_x, cy - h / 2.0), pos);
+        let end_x = rect.right() - TIME_W;
+        text_at(ui, Pos2::new(end_x, cy - h / 2.0), end);
+        line = Rect::from_min_max(
+            Pos2::new(rect.left() + TIME_W + PLAYER_PILL_GAP, rect.top()),
+            Pos2::new(end_x - PLAYER_PILL_GAP, rect.bottom()),
+        );
     }
-    p.galley(
-        Pos2::new(rect.left() + pad, rect.top() + BAR_BADGE_PADDING.y),
-        galley,
-        fg,
-    );
-    // Monospace: Inter has no "▸".
-    let path = signal_path(np, item, device);
-    resp.on_hover_ui(|ui| {
-        ui.label(egui::RichText::new(path).monospace().size(SIGNAL_PATH_SIZE));
-    });
-    rect.left().min(right - second_w)
+    let line = Rect::from_center_size(line.center(), vec2(line.width(), SEEK_HIT_H));
+    seek_line(
+        ui,
+        line,
+        np.position,
+        total,
+        PLAYER_PILL_SEEK_TRACK,
+        SEEK_REST_H,
+    )
 }
 
-fn seek_id(ui: &Ui) -> Id {
+pub(crate) fn seek_id(ui: &Ui) -> Id {
     ui.scope_id().with("seek")
 }
 
-/// The 4 px progress line; click or drag to seek. Returns the seek target.
+/// The progress line, `rest_h` tall and 4 px under the pointer; click or drag to seek.
+/// Returns the seek target.
 pub(crate) fn seek_line(
     ui: &mut Ui,
     rect: Rect,
     position: Duration,
     total: Duration,
     track: Color32,
+    rest_h: f32,
 ) -> Option<Duration> {
     let resp = ui.interact(rect, seek_id(ui), Sense::click_and_drag());
     resp.widget_info(|| WidgetInfo::labeled(Role::Slider, true, "Seek"));
@@ -492,12 +390,17 @@ pub(crate) fn seek_line(
     };
     let y = rect.center().y;
     let p = ui.painter();
+    let active = resp.hovered() || resp.dragged();
+    let line_h = if active { SEEK_LINE_H } else { rest_h };
     let line = |from: f32, to: f32| {
         Rect::from_min_max(
-            Pos2::new(from, y - SEEK_LINE_H / 2.0),
-            Pos2::new(to, y + SEEK_LINE_H / 2.0),
+            Pos2::new(from, y - line_h / 2.0),
+            Pos2::new(to, y + line_h / 2.0),
         )
     };
+    if resp.has_focus() {
+        paint_focus_ring(p, rect, BAR_SEEK_RADIUS);
+    }
     p.rect_filled(
         line(rect.left(), rect.right()),
         CornerRadius::same(BAR_SEEK_RADIUS),
@@ -509,7 +412,7 @@ pub(crate) fn seek_line(
         CornerRadius::same(BAR_SEEK_RADIUS),
         TEXT,
     );
-    if resp.hovered() || resp.dragged() {
+    if active {
         p.circle_filled(Pos2::new(fill_to, y), SEEK_KNOB_RADIUS, TEXT);
     }
     if resp.clicked() || resp.drag_stopped() {
@@ -548,30 +451,23 @@ pub(crate) fn fatal_line(ui: &mut Ui, rect: Rect, message: &str) -> bool {
     ui.put(retry, button).clicked()
 }
 
-fn device_button(
-    ui: &mut Ui,
-    rect: Rect,
-    label: &str,
-    name: std::sync::Arc<egui::Galley>,
-) -> Response {
+/// A round button with a small DAC; the device's name is its label and its tooltip.
+fn device_button(ui: &mut Ui, rect: Rect, name: &str) -> Response {
     let resp = ui.interact(rect, ui.scope_id().with("device_button"), Sense::click());
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
     let p = ui.painter();
-    // No outline at rest: the button floats on the wash like the rest of the bar.
-    if resp.hovered() {
-        p.rect_stroke(
-            rect,
-            CornerRadius::same(WIDGET_RADIUS),
-            Stroke::new(BORDER_WIDTH, TEXT_3),
-            StrokeKind::Inside,
-        );
+    let color = if resp.hovered() {
+        p.circle_filled(rect.center(), BUTTON / 2.0, PLAYER_PILL_HOVER);
+        TEXT
+    } else {
+        TEXT_2
+    };
+    if resp.has_focus() {
+        paint_focus_ring(p, rect, BUTTON / 2.0);
     }
     // A small DAC: a box with a dial.
-    let icon = Rect::from_center_size(
-        Pos2::new(rect.left() + DAC_ICON_X, rect.center().y),
-        DAC_ICON,
-    );
-    let s = Stroke::new(DAC_ICON_STROKE, TEXT_2);
+    let icon = Rect::from_center_size(rect.center(), DAC_ICON);
+    let s = Stroke::new(DAC_ICON_STROKE, color);
     p.rect_stroke(
         icon,
         CornerRadius::same(DAC_ICON_RADIUS),
@@ -579,16 +475,7 @@ fn device_button(
         StrokeKind::Inside,
     );
     p.circle_stroke(icon.center() + DAC_RING_OFFSET, DAC_ICON_RING, s);
-    let text_pos = Pos2::new(
-        rect.left() + DEVICE_NAME_X,
-        rect.center().y - name.size().y / 2.0,
-    );
-    p.galley(text_pos, name, TEXT);
-    let c = Pos2::new(rect.right() - DEVICE_CHEVRON_X, rect.center().y);
-    let chevron = Stroke::new(DEVICE_CHEVRON_STROKE, TEXT_2);
-    p.line_segment([c + DEVICE_CHEVRON[0], c + DEVICE_CHEVRON[1]], chevron);
-    p.line_segment([c + DEVICE_CHEVRON[1], c + DEVICE_CHEVRON[2]], chevron);
-    resp
+    resp.on_hover_text(name)
 }
 
 #[derive(Clone, Copy)]
@@ -599,38 +486,49 @@ pub(crate) enum Icon {
     Next,
 }
 
-/// A painted transport button; the bundled fonts have no transport glyphs. A `disc`
-/// button is a white circle with a dark glyph.
-pub(crate) fn icon_button(
-    ui: &mut Ui,
-    rect: Rect,
-    icon: Icon,
-    label: &str,
-    disc: bool,
-) -> Response {
-    let resp = ui.interact(rect, ui.scope_id().with(label), Sense::click());
+/// A round pill button: play/pause in white, Previous and Next in grey until the
+/// pointer is over them; a faint circle under the pointer.
+fn player_pill_button(ui: &mut Ui, rect: Rect, icon: Icon, label: &str) -> Response {
+    // One id for Play and Pause, so the button keeps focus as it toggles.
+    let id = match icon {
+        Icon::Play | Icon::Pause => ui.scope_id().with("play_pause"),
+        _ => ui.scope_id().with(label),
+    };
+    let resp = ui.interact(rect, id, Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
     let p = ui.painter();
-    let color = if disc {
-        let fill = if resp.hovered() {
-            TRANSPORT_HOVER
-        } else {
-            TEXT
-        };
-        p.circle_filled(rect.center(), rect.width() / 2.0, fill);
-        TEXT_ON_PRIMARY
-    } else if resp.hovered() {
-        TRANSPORT_HOVER
+    let primary = matches!(icon, Icon::Play | Icon::Pause);
+    if resp.hovered() {
+        p.circle_filled(rect.center(), rect.width() / 2.0, PLAYER_PILL_HOVER);
+    }
+    let color = if primary || resp.hovered() {
+        TEXT
     } else {
         TEXT_2
     };
-    let c = rect.center();
+    let scale = if primary {
+        PLAY_GLYPH_SCALE
+    } else {
+        SKIP_GLYPH_SCALE
+    };
+    if resp.has_focus() {
+        paint_focus_ring(p, rect, rect.width() / 2.0);
+    }
+    paint_glyph(p, rect.center(), icon, color, scale);
+    resp
+}
+
+/// A transport glyph centred on `c`, `scale` times its Now Playing size; the bundled
+/// fonts have no transport glyphs.
+pub(crate) fn paint_glyph(p: &egui::Painter, c: Pos2, icon: Icon, color: Color32, scale: f32) {
+    let half_h = GLYPH_HALF_H * scale;
+    let bar_w = GLYPH_BAR_W * scale;
     let tri = |tip: f32, base: f32| {
         Shape::convex_polygon(
             vec![
-                Pos2::new(c.x + base, c.y - GLYPH_HALF_H),
-                Pos2::new(c.x + tip, c.y),
-                Pos2::new(c.x + base, c.y + GLYPH_HALF_H),
+                Pos2::new(c.x + base * scale, c.y - half_h),
+                Pos2::new(c.x + tip * scale, c.y),
+                Pos2::new(c.x + base * scale, c.y + half_h),
             ],
             color,
             Stroke::NONE,
@@ -638,8 +536,8 @@ pub(crate) fn icon_button(
     };
     let bar = |x: f32| {
         Rect::from_min_max(
-            Pos2::new(c.x + x, c.y - GLYPH_HALF_H),
-            Pos2::new(c.x + x + GLYPH_BAR_W, c.y + GLYPH_HALF_H),
+            Pos2::new(c.x + x * scale, c.y - half_h),
+            Pos2::new(c.x + x * scale + bar_w, c.y + half_h),
         )
     };
     match icon {
@@ -662,26 +560,5 @@ pub(crate) fn icon_button(
             p.add(tri(SKIP_TIP, -SKIP_BASE));
             p.rect_filled(bar(SKIP_BAR), CornerRadius::ZERO, color);
         }
-    }
-    resp
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn bar_badge_is_white() {
-        assert_eq!(
-            badge_colors(&Badge::BitPerfect),
-            (TEXT, Color32::TRANSPARENT)
-        );
-        assert_eq!(
-            badge_colors(&Badge::NotBitPerfect {
-                cause: "lossy".into()
-            }),
-            (TEXT, Color32::TRANSPARENT),
-            "same look as bit-perfect: plain white text"
-        );
     }
 }

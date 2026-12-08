@@ -8,6 +8,7 @@ use super::{Effect, Model, Origin, UiFacts};
 use crate::backend::PlayerCommand;
 use crate::state::nav::Page;
 use crate::state::play_queue::QueueEdit;
+use crate::state::search::SearchTab;
 use crate::state::selection::ListId;
 
 /// A key press turned into what the user means, or named for its key where that
@@ -37,6 +38,10 @@ pub enum Intent {
     Esc,
     Delete,
     Backspace,
+    /// Up, Down and Enter: taken only in the search field, for its suggestions.
+    Up,
+    Down,
+    Enter,
 }
 
 impl Model {
@@ -44,11 +49,18 @@ impl Model {
     /// only Ctrl+F is taken. An open popup closes itself on Esc and keeps Backspace, a
     /// focused widget keeps the arrows, and Delete waits for a menu or a drag to end.
     pub fn takes(&self, intent: &Intent, facts: UiFacts) -> bool {
-        if self.dialog.is_some() {
+        if self.dialog.is_some() || facts.modal_open {
             return false;
         }
         if *intent == Intent::FocusSearch {
             return true;
+        }
+        if facts.search_focused {
+            return match intent {
+                Intent::Esc => self.search_takes_esc(),
+                Intent::Up | Intent::Down | Intent::Enter => self.search_takes_keys(),
+                _ => false,
+            };
         }
         if facts.typing {
             return false;
@@ -62,6 +74,7 @@ impl Model {
             // Delete removes the selected upcoming tracks, unless a menu or a drag is
             // acting on them.
             Intent::Delete => self.now_playing_open && !facts.popup_open && !facts.dragging,
+            Intent::Up | Intent::Down | Intent::Enter => false,
             _ => true,
         }
     }
@@ -97,6 +110,7 @@ impl Model {
                 let to = (np.position + by).min(total);
                 self.transport(PlayerCommand::Seek { position: to });
             }
+            Intent::Esc if self.facts.search_focused => self.search_esc(),
             Intent::Esc => self.esc(),
             Intent::Delete => {
                 let shown: Vec<usize> = (0..self.now_playing.queue().len()).collect();
@@ -106,12 +120,15 @@ impl Model {
                 }
             }
             Intent::Backspace => self.backspace(),
+            Intent::Up => self.move_suggestion(-1),
+            Intent::Down => self.move_suggestion(1),
+            Intent::Enter => self.search_enter(),
         }
     }
 
     /// Esc during a drag cancels only the drag; the selection stays. Otherwise it closes
-    /// the device list first, then clears the selection, then leaves Now Playing,
-    /// then goes back.
+    /// the device list first, then clears the selection, then closes Up next where it
+    /// covers the stage, then leaves Now Playing, then goes back.
     fn esc(&mut self) {
         if self.facts.dragging {
             self.effects.push(Effect::CancelDrag);
@@ -119,6 +136,8 @@ impl Model {
             self.device_list_open = false;
         } else if !self.selection.is_empty() {
             self.selection.clear();
+        } else if self.up_next_covers_the_stage() {
+            self.up_next = Some(false);
         } else if self.now_playing_open {
             self.close_now_playing();
         } else {
@@ -143,7 +162,14 @@ impl Model {
         match self.nav.current() {
             _ if self.now_playing_open => Some(Origin::Queue),
             Page::Album { album } => Some(Origin::Album(*album)),
-            Page::Search(_) => Some(Origin::Search),
+            Page::Artist(artist) => Some(Origin::Artist(*artist)),
+            // The All and Tracks tabs show the tracks.
+            Page::Search(_)
+                if self.search_tab != SearchTab::Albums
+                    && self.search_tab != SearchTab::Artists =>
+            {
+                Some(Origin::Search)
+            }
             Page::Playlist(name) => Some(Origin::Playlist(name.clone())),
             _ => None,
         }
@@ -363,6 +389,23 @@ mod tests {
         assert!(s.model.dialog_data().is_some());
         assert!(!s.model.takes(&Intent::FocusSearch, UiFacts::NONE));
         assert!(!s.model.takes(&Intent::Esc, UiFacts::NONE));
+    }
+
+    #[test]
+    fn a_dialog_drawn_by_a_view_owns_every_key() {
+        let s = setup();
+        let modal = UiFacts {
+            modal_open: true,
+            ..UiFacts::NONE
+        };
+        for intent in [
+            Intent::FocusSearch,
+            Intent::Esc,
+            Intent::Backspace,
+            Intent::Back,
+        ] {
+            assert!(!s.model.takes(&intent, modal), "{intent:?} taken");
+        }
     }
 
     #[test]

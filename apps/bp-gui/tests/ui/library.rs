@@ -90,7 +90,9 @@ fn artists_page_opens_an_artist() {
         .click();
     f.harness.run();
     assert_eq!(f.harness.state().nav().current(), &Page::Artist(miles));
-    f.harness.get_by_label("Miles Davis 1 album");
+    f.harness
+        .get_by_role_and_label(Role::Heading, "Miles Davis");
+    f.harness.get_by_label("1 album");
     f.harness
         .get_by_role_and_label(Role::Button, "Kind of Blue");
     assert!(
@@ -101,7 +103,7 @@ fn artists_page_opens_an_artist() {
 }
 
 #[test]
-fn long_artist_heading_is_cut_with_its_count_visible() {
+fn long_artist_heading_stays_in_the_window_with_its_count_visible() {
     let artist =
         "Wiener Philharmoniker, Herbert von Karajan, Anne-Sophie Mutter, Mstislav Rostropovich";
     let mut f = fixture_sized(
@@ -118,10 +120,9 @@ fn long_artist_heading_is_cut_with_its_count_visible() {
     let heading = f.harness.get_by(|n| {
         n.role() == Role::Heading && n.label().is_some_and(|l| l.starts_with("Wiener"))
     });
-    let label = heading.accesskit_node().label().unwrap();
-    assert!(label.ends_with("… 1 album"), "{label}");
     let r = heading.accesskit_node().bounding_box().unwrap();
     assert!(r.x1 <= 900.0, "{r:?}");
+    f.harness.get_by_label("1 album");
 }
 
 #[test]
@@ -151,16 +152,18 @@ fn pages_run_under_the_floating_bar() {
         .collect();
     let mut f = fixture_with(many, vec![PathBuf::from("/music")], None);
     f.harness.run();
+    tab(&mut f, "Albums");
     f.open_album("Album 01");
     f.double_click_track("t");
     f.advance(0.4);
     f.harness.get_by_label("Back").click();
     f.harness.run();
-    let bar = f
-        .harness
-        .get_by_role_and_label(Role::Group, "Now playing")
-        .rect();
-    assert_eq!(bar.bottom(), 800.0, "the bar reaches the window bottom");
+    let bar = pill(&f);
+    assert_eq!(
+        bar.bottom(),
+        780.0,
+        "the pill floats over the window's foot"
+    );
     // The grid is drawn down to the window bottom, under the bar, not cut off above it.
     let page_clip_bottom = f
         .harness
@@ -173,7 +176,7 @@ fn pages_run_under_the_floating_bar() {
         })
         .map(|c| c.clip_rect.bottom())
         .fold(0.0f32, f32::max);
-    assert_eq!(page_clip_bottom, 800.0, "the page stops above the bar");
+    assert_eq!(page_clip_bottom, 800.0, "the page runs under the pill");
     // Scrolled to the end, the last row clears the controls.
     for _ in 0..10 {
         wheel(&mut f, egui::pos2(640.0, 300.0), -2000.0);
@@ -182,13 +185,9 @@ fn pages_run_under_the_floating_bar() {
         .harness
         .get_by_role_and_label(Role::Button, "Album 24")
         .rect();
-    let controls = f
-        .harness
-        .get_by_role_and_label(Role::Button, "Pause")
-        .rect();
     assert!(
-        last.bottom() <= controls.top(),
-        "last tile {last:?} under the controls {controls:?}"
+        last.bottom() <= bar.top(),
+        "last tile {last:?} under the pill {bar:?}"
     );
 }
 
@@ -202,6 +201,35 @@ fn grid_starts_at_the_top_and_fills_the_row() {
     // Under the 56 px top bar, the page margin and the heading.
     assert!(tile.top() < 200.0, "first tile starts at {}", tile.top());
     assert!(f.harness.query_by_label("Tile size").is_none());
+}
+
+#[test]
+fn album_tiles_and_their_gaps_follow_the_window_width() {
+    use bp_gui::theme::{gap_x, tile_size};
+    for width in [720.0, 1280.0, 1800.0] {
+        let f = fixture_sized(tracks(), egui::vec2(width, 800.0), false);
+        let mut tiles: Vec<egui::Rect> = ["Kind of Blue", "Kid A", "Test Tones"]
+            .iter()
+            .map(|t| f.harness.get_by_role_and_label(Role::Button, t).rect())
+            .collect();
+        tiles.sort_by(|a, b| a.left().total_cmp(&b.left()));
+        let side = tiles[0].width();
+        assert!(
+            side >= tile_size(width).floor(),
+            "at {width}: tile {side} < {}",
+            tile_size(width)
+        );
+        assert!(
+            side < 2.0 * tile_size(width),
+            "at {width}: tile {side} should be one column's share"
+        );
+        let gap = tiles[1].left() - tiles[0].right();
+        assert!(
+            (gap - gap_x(width)).abs() < 1.0,
+            "at {width}: gap {gap} != {}",
+            gap_x(width)
+        );
+    }
 }
 
 #[test]
@@ -353,7 +381,7 @@ fn album_header_shows_facts() {
     f.harness
         .get_by_role_and_label(Role::Heading, "Kind of Blue");
     f.harness.get_by_label("5 tracks");
-    f.harness.get_by_label("25:00");
+    f.harness.get_by_label("25 min");
     f.harness.get_by_label("FLAC 16/44.1");
 }
 

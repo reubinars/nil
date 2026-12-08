@@ -1,0 +1,24 @@
+{
+ "elements": [
+  {
+   "type": "text",
+   "text": "8 tracks indexed",
+   "muted": true
+  },
+  {
+   "type": "text",
+   "text": "MCP server: not running",
+   "muted": true
+  },
+  {
+   "type": "row",
+   "children": [
+    {
+     "type": "button",
+     "id": "index",
+     "label": "Update index"
+    }
+   ]
+  }
+ ]
+}

@@ -2,8 +2,10 @@
 //! Data, and what its button and rows do.
 
 use crate::backend::PlayerCommand;
+use crate::fmt::signal_path;
 use crate::state::nav::Page;
-use crate::views::device_list::{DeviceListAction, DeviceListData};
+use crate::state::now_playing::Badge;
+use crate::views::device_list::{DeviceListAction, DeviceListData, OutputPath};
 
 use super::Model;
 
@@ -11,8 +13,27 @@ impl Model {
     /// The device list's Data; `None` while it is closed.
     pub fn device_list_data(&self) -> Option<DeviceListData<'_>> {
         self.device_list_open.then(|| DeviceListData {
+            size_class: self.size_class,
             devices: &self.devices,
             selected: self.selected_device.as_ref(),
+            output: self.output_path(),
+        })
+    }
+
+    /// The loaded track's way to the output, for the device list.
+    fn output_path(&self) -> Option<OutputPath> {
+        let np = &self.now_playing;
+        let item = np.current_item()?;
+        let device = self.selected_name().unwrap_or("No device");
+        let badge = match np.badge {
+            Badge::BitPerfect => Some("Bit-perfect"),
+            Badge::NotBitPerfect { .. } => Some("Not bit-perfect"),
+            Badge::Opening | Badge::Idle => None,
+        };
+        Some(OutputPath {
+            badge,
+            path: signal_path(np, item, device),
+            underruns: np.underruns,
         })
     }
 
@@ -43,7 +64,7 @@ mod tests {
     use crate::backend::PlayerCommand;
     use crate::backend::mock_player::demo_devices;
     use crate::model::AppAction;
-    use crate::model::test_support::{Setup, setup};
+    use crate::model::test_support::{Setup, playing, setup};
     use crate::state::nav::Page;
     use crate::views::device_list::DeviceListAction;
 
@@ -102,5 +123,25 @@ mod tests {
         s.act(AppAction::DeviceList(DeviceListAction::Capabilities));
         assert!(!device_list_open(&s));
         assert_eq!(*s.model.nav().current(), Page::Settings);
+    }
+
+    #[test]
+    fn the_device_list_shows_the_output_path_only_while_a_track_is_loaded() {
+        let mut s = setup();
+        s.act(AppAction::DeviceButton);
+        assert_eq!(s.model.device_list_data().unwrap().output, None);
+
+        let mut s = playing();
+        s.model.now_playing.underruns = 3;
+        s.act(AppAction::DeviceButton);
+        let output = s.model.device_list_data().unwrap().output.unwrap();
+        let device = s.model.selected_name().unwrap().to_owned();
+        assert!(
+            output.path.contains(&format!("▸ {device}")),
+            "{}",
+            output.path
+        );
+        assert!(output.path.contains("▸ Exclusive"), "{}", output.path);
+        assert_eq!(output.underruns, 3);
     }
 }

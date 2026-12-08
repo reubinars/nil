@@ -28,16 +28,49 @@ fn tabs_switch_pages() {
     assert_eq!(f.harness.state().nav().current(), &Page::Home);
 }
 
+fn selected(f: &Fixture, label: &str) -> bool {
+    f.harness
+        .get_by_role_and_label(Role::Tab, label)
+        .accesskit_node()
+        .toggled()
+        == Some(egui::accesskit::Toggled::True)
+}
+
 #[test]
-fn back_and_forward_buttons_walk_history() {
+fn every_page_icon_opens_its_page_and_marks_it_selected() {
     let mut f = library();
+    assert!(selected(&f, "Home"));
+    for (label, page) in [
+        ("Albums", Page::Albums),
+        ("Artists", Page::Artists),
+        ("Playlists", Page::Playlists),
+        ("Home", Page::Home),
+    ] {
+        tab(&mut f, label);
+        assert_eq!(f.harness.state().nav().current(), &page);
+        assert!(selected(&f, label), "{label} is selected");
+        for other in ["Home", "Albums", "Artists", "Playlists"] {
+            if other != label {
+                assert!(!selected(&f, other), "{other} is not selected on {label}");
+            }
+        }
+    }
+}
+
+#[test]
+fn back_is_absent_on_home_and_walks_history_elsewhere() {
+    let mut f = library();
+    assert!(f.harness.query_by_label("Back").is_none());
+    tab(&mut f, "Albums");
     tab(&mut f, "Artists");
     f.harness.get_by_label("Back").click();
     f.harness.run();
-    assert_eq!(f.harness.state().nav().current(), &Page::Home);
-    f.harness.get_by_label("Forward").click();
+    assert_eq!(f.harness.state().nav().current(), &Page::Albums);
+    f.harness.get_by_label("Back").click();
     f.harness.run();
-    assert_eq!(f.harness.state().nav().current(), &Page::Artists);
+    assert_eq!(f.harness.state().nav().current(), &Page::Home);
+    f.harness.run();
+    assert!(f.harness.query_by_label("Back").is_none());
 }
 
 fn mouse_button(f: &mut Fixture, button: PointerButton) {
@@ -86,6 +119,8 @@ fn prefs_roundtrip_and_bad_file() {
     let path = dir.path().join("sub").join("gui.toml");
     let p = Prefs {
         device: Some("dac-a".into()),
+        motion_off: Some(true),
+        ..Prefs::default()
     };
     p.save(&path).unwrap();
     assert_eq!(Prefs::load(&path), p);

@@ -26,45 +26,58 @@ use crate::plugins::host::{PluginHost, PluginInfo};
 use crate::plugins::panel::{Panel, Place};
 use crate::plugins::rpc::{Call, Permission, RpcError};
 use crate::prefs::Prefs;
-use crate::state::artists::{ArtistTile, artist_tiles};
+use crate::state::artists::{ArtistPage, ArtistTile, artist_tiles};
 use crate::state::caps_table::CapTable;
 use crate::state::nav::{Nav, Page};
-use crate::state::now_playing::{NOTICE_TIME, NowPlaying};
+use crate::state::now_playing::NowPlaying;
 use crate::state::play_queue::{By, QueueUndo};
-use crate::state::search::SearchResults;
+use crate::state::search::{SearchResults, SearchTab};
 use crate::state::selection::{ListId, Selection};
+use crate::state::settings_category::SettingsCategory;
+use crate::state::size_class::SizeClass;
 use crate::state::spectrum::Spectrum;
+use toasts::Toast;
+
 use crate::views::album_page::PageAction;
 use crate::views::albums::TileAction;
+use crate::views::artist_page::ArtistAction;
 use crate::views::bar::BarAction;
 use crate::views::context_menu::{MenuAction, RowAction};
 use crate::views::device_list::DeviceListAction;
+use crate::views::file_info::FileInfoData;
+use crate::views::home::HomeAction;
 use crate::views::name_dialog::DialogEvent;
 use crate::views::now_playing::NowPlayingAction;
-use crate::views::playlists::{PlaylistAction, PlaylistsAction};
+use crate::views::playlists::{PlaylistAction, PlaylistTile, PlaylistsAction, RowAlbum};
 use crate::views::search::SearchAction;
 use crate::views::settings::SettingsAction;
 use crate::views::top_bar::TopBarAction;
 use crate::views::track_list::{TrackListAction, TrackRow};
 
 mod album_pages;
+mod artist_page;
 mod bar;
 mod device_list;
+mod file_info;
 mod frame;
 #[cfg(test)]
 mod guards;
+mod home_page;
 mod keys;
 mod menu_actions;
 mod now_playing_page;
 mod playlists_page;
 mod plugin_page;
 mod queue_edits;
+mod search_box;
 mod search_page;
 mod settings_page;
+mod shuffle;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]
 mod tests;
+mod toasts;
 mod top_bar;
 
 pub use keys::Intent;
@@ -109,12 +122,14 @@ pub enum AppAction {
     AlbumGrid(TileAction),
     /// The open album page.
     AlbumPage(PageAction),
+    /// The open artist page.
+    ArtistPage(ArtistAction),
     /// The search page.
     Search(SearchAction),
     /// The name dialog's answer.
     NameDialog(DialogEvent),
-    /// The delete confirmation's answer: `true` = delete.
-    DeleteDialog(bool),
+    /// File info was closed.
+    FileInfoClosed,
     /// A shortcut the shell read, which [`Model::takes`] said is the model's.
     Key(Intent),
     /// The Settings page.
@@ -129,12 +144,14 @@ pub enum AppAction {
     },
     /// The bar.
     Bar(BarAction),
+    /// Home's lead block and its See all.
+    Home(HomeAction),
     /// The top bar.
     TopBar(TopBarAction),
     /// The full-window Now Playing view.
     NowPlaying(NowPlayingAction),
-    /// A track list on the plugin's tab panel, with the list's rows.
-    PanelTracks(TrackListAction, Vec<TrackRow>),
+    /// A track list on the plugin's tab panel, with the list's rows and name.
+    PanelTracks(TrackListAction, Vec<TrackRow>, String),
     /// The bar's device button: the device list opens or closes.
     DeviceButton,
     /// The device list closed itself: a click outside it.
@@ -154,6 +171,10 @@ pub struct UiFacts {
     pub popup_open: bool,
     /// A text field has the keyboard.
     pub typing: bool,
+    /// The title bar's search field has the keyboard (and so `typing` is set too).
+    pub search_focused: bool,
+    /// A dialog is open, such as one a view draws itself.
+    pub modal_open: bool,
     /// The focused widget moves with the arrow keys (a slider, focus moves); the bar's
     /// own controls do not count.
     pub focus_owns_arrows: bool,
@@ -166,6 +187,8 @@ impl UiFacts {
         dragging: false,
         popup_open: false,
         typing: false,
+        search_focused: false,
+        modal_open: false,
         focus_owns_arrows: false,
     };
 }
@@ -211,16 +234,14 @@ pub(crate) enum Dialog {
         from: String,
         ask: NameAsk,
     },
-    Delete {
-        name: String,
-        error: Option<String>,
-    },
     /// Name a new playlist. With `add` set, it is created, those tracks go in, and
     /// the page stays; without, the new playlist opens.
     NewPlaylist {
         ask: NameAsk,
         add: Option<Vec<playlists::Entry>>,
     },
+    /// File info for a track or an album.
+    FileInfo(FileInfoData),
 }
 
 /// What a dialog asking for a playlist name shows. The name being typed is the
@@ -256,10 +277,7 @@ impl NameAsk {
 /// The open modal's Data.
 pub enum DialogData<'a> {
     Name(&'a NameAsk),
-    Delete {
-        name: &'a str,
-        error: Option<&'a str>,
-    },
+    FileInfo(&'a FileInfoData),
 }
 
 /// The open playlist page: its name and what was read, or why it could not be read.
@@ -270,14 +288,23 @@ struct OpenPlaylist {
     loaded: Result<Loaded, String>,
 }
 
-/// A playlist as read: every file row, and the rows the page shows.
+/// A playlist as read: its file rows, and the page's row for each.
 struct Loaded {
-    /// The file's rows, hidden ones included.
+    /// The file's rows.
     file: Vec<playlists::Entry>,
-    /// The file index of each shown row: `rows[k]` is file row `shown[k]`.
+    /// `0..rows.len()`: each row's id in the selection.
     shown: Vec<usize>,
-    /// The rows whose file exists, in file order.
+    /// A row for each file row, in file order; those whose file is not found are
+    /// marked missing.
     rows: Vec<TrackRow>,
+    /// The library album of each of `rows`.
+    albums: Vec<Option<RowAlbum>>,
+    /// Up to four albums of the first rows, for the cover mosaic.
+    covers: Vec<AlbumId>,
+    /// "12 tracks · 48 min", or "No tracks yet".
+    meta: String,
+    /// When the file was last changed.
+    modified: Option<std::time::SystemTime>,
 }
 
 /// The last edit, for Undo.
@@ -290,15 +317,11 @@ enum Undo {
     },
     /// A queue edit.
     Queue(QueueUndo),
-}
-
-/// A line the bar shows for a few seconds after an action.
-pub(crate) struct Notice {
-    pub text: String,
-    /// Whether the bar offers Undo beside it.
-    pub undo: bool,
-    /// Player-clock time it goes away.
-    pub until: Duration,
+    /// A deleted playlist, its file as it was.
+    Deleted {
+        name: String,
+        file: playlists::Deleted,
+    },
 }
 
 pub struct Model {
@@ -321,6 +344,8 @@ pub struct Model {
     /// The panels plugins show in their Settings entry, by plugin folder name. They
     /// hold no inputs, so they keep no state between frames.
     settings_panels: BTreeMap<String, Panel>,
+    /// The plugin whose open tab got a new result: its page scrolls to it at Medium.
+    result_arrived: Option<String>,
     /// With no plugin host, the answers to plugin calls that came after the call: see
     /// [`Model::take_plugin_replies`].
     unhosted_replies: Vec<Result<serde_json::Value, RpcError>>,
@@ -331,6 +356,10 @@ pub struct Model {
     /// The player state last announced to plugins with `player.changed`.
     announced: (u8, Option<usize>, usize),
     prefs: Prefs,
+    /// Whether Windows has animations off; the Animation effects switch overrides it.
+    system_motion_off: bool,
+    /// The settings category Settings shows.
+    settings_category: SettingsCategory,
     nav: Nav,
     now_playing: NowPlaying,
     scan_status: ScanStatus,
@@ -345,18 +374,28 @@ pub struct Model {
     /// The library was changed from the UI; refresh every frame until its scan is
     /// done. A fast scan can finish between frames and leave the status unchanged.
     library_changed: bool,
-    /// Albums shown by the grid, and the page (Home, Albums or an artist) they are for.
+    /// Albums shown by the grid, and the page (Home or Albums) they are for.
     grid_albums: Option<(Page, Vec<Album>)>,
     /// The open album page's album and tracks.
     page: Option<(Album, Vec<Track>)>,
+    /// The open album's artist's other albums, for its More by; read with the page.
+    more_by: Vec<Album>,
     /// Results for the current search, rebuilt when the query or the library changes.
     search: Option<SearchResults>,
+    /// The search field's text and its suggestions flyout.
+    search_box: search_box::SearchBox,
+    /// The results page's tab, back to All on each new search.
+    search_tab: SearchTab,
     /// Artist tiles, rebuilt after a library change.
     artists: Option<Vec<ArtistTile>>,
+    /// The open artist page's albums and tracks.
+    artist_page: Option<ArtistPage>,
     /// Path catalog, rebuilt by `catalog()` when the library's revision moves.
     catalog: Option<Catalog>,
     /// Playlist names, read when the Playlists page opens.
     playlist_names: Option<Vec<String>>,
+    /// The Playlists list's tiles, read once until something changes them.
+    playlist_tiles: Option<Vec<PlaylistTile>>,
     /// The open playlist page's rows, read when it opens and after every edit.
     playlist: Option<OpenPlaylist>,
     /// What Undo puts back; one level.
@@ -366,10 +405,18 @@ pub struct Model {
     queue_rows_moved: bool,
     /// The modal being shown, if any.
     dialog: Option<Dialog>,
-    /// The bar's notice for the last playlist edit.
-    notice: Option<Notice>,
+    /// The toasts that are up, oldest first.
+    toasts: Vec<Toast>,
+    /// The id the next toast gets.
+    next_toast_id: u64,
+    /// The toast the undo slot belongs to: it offers Undo while the slot is full, and
+    /// goes when its undo is made.
+    undo_toast: Option<u64>,
     /// The album the play queue was started from.
     playing_album: Option<Album>,
+    /// The shuffle's random state; it moves on with each shuffle. Tests set it for a
+    /// known order.
+    shuffle_seed: u64,
     /// The playlist the play queue was started from, while it is still playing.
     playing_playlist: Option<String>,
     devices: Vec<DeviceInfo>,
@@ -380,6 +427,9 @@ pub struct Model {
     device_list_open: bool,
     /// The full-window now-playing view is shown.
     now_playing_open: bool,
+    /// Up next opened or closed by hand in Now Playing; `None` keeps its default for the
+    /// size class. Cleared when Now Playing closes or the size class changes.
+    up_next: Option<bool>,
     spectrum: Spectrum,
     /// The selected rows of the list on the current page.
     selection: Selection,
@@ -387,6 +437,9 @@ pub struct Model {
     selection_page: Page,
     /// Whether Now Playing was open when the selection was last scoped.
     selection_np: bool,
+    /// The window's size class, from the width the shell last gave; every view's Data
+    /// carries it.
+    size_class: SizeClass,
     /// What the shell told the handler running now.
     facts: UiFacts,
     /// Effects for the shell, collected while an action or a poll runs.
@@ -419,11 +472,14 @@ impl Model {
             plugin_error: None,
             panels: BTreeMap::new(),
             settings_panels: BTreeMap::new(),
+            result_arrived: None,
             unhosted_replies: Vec::new(),
             unhosted_plugin_actions: Vec::new(),
             unhosted_panel_events: Vec::new(),
             announced: plugin_bridge::state_key(&NowPlaying::default()),
             prefs,
+            system_motion_off: false,
+            settings_category: SettingsCategory::default(),
             nav: Nav::default(),
             now_playing: NowPlaying::default(),
             scan_status,
@@ -433,16 +489,24 @@ impl Model {
             caps_table: None,
             grid_albums: None,
             page: None,
+            more_by: Vec::new(),
             search: None,
+            search_box: Default::default(),
+            search_tab: SearchTab::All,
             artists: None,
+            artist_page: None,
             catalog: None,
             playlist_names: None,
+            playlist_tiles: None,
             playlist: None,
             undo: None,
             queue_rows_moved: false,
             dialog: None,
-            notice: None,
+            toasts: Vec::new(),
+            next_toast_id: 0,
+            undo_toast: None,
             playing_album: None,
+            shuffle_seed: shuffle::seed_from_time(),
             playing_playlist: None,
             devices: Vec::new(),
             selected_device: None,
@@ -450,10 +514,12 @@ impl Model {
             device_restored: false,
             device_list_open: false,
             now_playing_open: false,
+            up_next: None,
             spectrum: Spectrum::new(),
             selection: Selection::default(),
             selection_page: Page::Home,
             selection_np: false,
+            size_class: SizeClass::default(),
             facts: UiFacts::default(),
             effects: Vec::new(),
             media_pending: None,
@@ -477,9 +543,10 @@ impl Model {
             AppAction::Playlist(action) => self.playlist_action(action),
             AppAction::AlbumGrid(action) => self.tile_action(action),
             AppAction::AlbumPage(action) => self.album_page_action(action),
+            AppAction::ArtistPage(action) => self.artist_page_action(action),
             AppAction::Search(action) => self.search_action(action),
             AppAction::NameDialog(event) => self.name_dialog(event),
-            AppAction::DeleteDialog(delete) => self.delete_dialog(delete),
+            AppAction::FileInfoClosed => self.close_file_info(),
             AppAction::Key(intent) => self.key(intent),
             AppAction::Settings(action) => self.settings_action(action),
             AppAction::AddFolder => self.add_folder(),
@@ -488,12 +555,15 @@ impl Model {
             }
             AppAction::TopBar(action) => self.top_bar_action(action),
             AppAction::Bar(action) => self.bar_action(action),
+            AppAction::Home(action) => self.home_action(action),
             AppAction::NowPlaying(action) => self.now_playing_action(action),
-            AppAction::PanelTracks(action, rows) => self.panel_tracks(action, rows),
+            AppAction::PanelTracks(action, rows, name) => self.panel_tracks(action, rows, &name),
             AppAction::DeviceButton => self.device_button(),
             AppAction::DeviceListClosed => self.device_list_open = false,
             AppAction::DeviceList(action) => self.device_list_action(action),
         }
+        self.load_album_page();
+        self.load_artist_page();
         std::mem::take(&mut self.effects)
     }
 
@@ -570,18 +640,9 @@ impl Model {
             .get_or_insert_with(|| artist_tiles(&*self.library))
     }
 
-    /// Shows `text` on the bar for `NOTICE_TIME`.
-    fn notify(&mut self, text: String, undo: bool) {
-        let until = self.clock.now() + NOTICE_TIME;
-        self.notice = Some(Notice { text, undo, until });
-    }
-
-    /// Forgets the undo, and the Undo button with it.
+    /// Forgets the undo, and its toast's Undo button with it.
     fn drop_undo(&mut self) {
         self.undo = None;
-        if let Some(n) = &mut self.notice {
-            n.undo = false;
-        }
     }
 
     /// Forgets the undo if it is for a queue edit.
@@ -594,6 +655,7 @@ impl Model {
     /// Leaves Now Playing; a queue edit can no longer be undone.
     pub(crate) fn close_now_playing(&mut self) {
         self.now_playing_open = false;
+        self.up_next = None;
         self.drop_queue_undo();
     }
 
@@ -612,6 +674,10 @@ impl Model {
                 }
                 return;
             }
+            Some(Undo::Deleted { .. }) => {
+                self.undo_delete();
+                return;
+            }
             None => return,
         }
         let Some(Undo::Playlist {
@@ -625,7 +691,7 @@ impl Model {
         let result = playlists::restore(&self.playlists_dir, &name, &after, &before);
         self.reload_playlist();
         match result {
-            Ok(()) => self.notice = None,
+            Ok(()) => self.end_undo_toast(),
             Err(e) => self.notify(e.to_string(), false),
         }
     }
@@ -652,6 +718,7 @@ impl Model {
     /// opened next reads its file then.
     pub(crate) fn forget_playlists(&mut self) {
         self.playlist_names = None;
+        self.playlist_tiles = None;
         self.playlist = None;
     }
 
@@ -712,11 +779,22 @@ impl Model {
         true
     }
 
-    /// Plays a playlist's shown `rows` from `from`, and remembers which playlist it is.
+    /// Plays a playlist's `rows` (skipping those not found) from `from`, and remembers which playlist it is.
     fn play_playlist_rows(&mut self, name: &str, rows: &[TrackRow], from: usize) {
         if self.play_rows(rows, from) {
             self.playing_playlist = Some(name.to_owned());
         }
+    }
+
+    /// Plays a playlist's playable `rows` once each in a random order.
+    fn shuffle_playlist_rows(&mut self, name: &str, rows: &[TrackRow]) {
+        let items = shuffle::shuffled(rows_to_items(rows, self.catalog()), &mut self.shuffle_seed);
+        if items.is_empty() {
+            return;
+        }
+        self.playing_album = None;
+        self.send(PlayerCommand::Play { items, start: 0 });
+        self.playing_playlist = Some(name.to_owned());
     }
 
     pub(crate) fn queue_rows(&mut self, rows: &[TrackRow]) {
@@ -800,6 +878,7 @@ impl Model {
         }
         if let (Some(name), true) = (touched, result.is_ok()) {
             self.playlist_names = None;
+            self.playlist_tiles = None;
             // The plugin may have changed what Undo would put back.
             self.drop_undo();
             // The open page re-reads, and its selection goes with the old rows.
@@ -950,8 +1029,16 @@ impl Model {
         self.send(PlayerCommand::Play { items, start });
     }
 
+    /// Plays `tracks` of `album` once each in a random order, never the album's own.
+    fn shuffle_album(&mut self, album: Album, tracks: &[Track]) {
+        let items = shuffle::shuffled(album_items(tracks), &mut self.shuffle_seed);
+        self.playing_album = Some(album);
+        self.send(PlayerCommand::Play { items, start: 0 });
+    }
+
     fn back(&mut self) {
         self.forget_playlists();
+        self.reset_search_box();
         if self.nav.back(self.facts.page_scroll) {
             self.effects.push(Effect::RestoreScroll(self.nav.scroll()));
         }
@@ -959,6 +1046,7 @@ impl Model {
 
     fn forward(&mut self) {
         self.forget_playlists();
+        self.reset_search_box();
         if self.nav.forward(self.facts.page_scroll) {
             self.effects.push(Effect::RestoreScroll(self.nav.scroll()));
         }
@@ -967,6 +1055,7 @@ impl Model {
     /// Opens `page`, remembering the current page's scroll.
     fn open(&mut self, page: Page) {
         self.forget_playlists();
+        self.reset_search_box();
         self.nav.open(page, self.facts.page_scroll);
         self.effects.push(Effect::RestoreScroll(self.nav.scroll()));
     }

@@ -272,6 +272,9 @@ impl LibrarySource for FsLibrary {
     fn unreadable(&self) -> Vec<(PathBuf, String)> {
         self.shared.unreadable.lock().unwrap().clone()
     }
+    fn file_size(&self, path: &Path) -> Option<u64> {
+        self.shared.cache.lock().unwrap().get(path).map(|f| f.size)
+    }
     fn revision(&self) -> u64 {
         self.shared.revision.load(Ordering::SeqCst)
     }
@@ -696,6 +699,21 @@ mod tests {
     }
 
     const WAIT: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn a_scanned_files_size_is_known() {
+        let dir = tempfile::tempdir().unwrap();
+        let album = dir.path().join("music/Artist/Album");
+        fs::create_dir_all(&album).unwrap();
+        let file = album.join("01.flac");
+        fs::copy(fixture("flac_24_96.flac"), &file).unwrap();
+        let lib = FsLibrary::open(dir.path().join("cfg/library.toml"));
+        lib.add_folder(dir.path().join("music"));
+        assert!(lib.wait_idle(WAIT));
+        let bytes = fs::metadata(fixture("flac_24_96.flac")).unwrap().len();
+        assert_eq!(lib.file_size(&file), Some(bytes));
+        assert_eq!(lib.file_size(&album.join("02.flac")), None);
+    }
 
     #[test]
     fn fs_library_scans_tags_formats_and_art() {

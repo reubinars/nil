@@ -470,24 +470,30 @@ fn a_line_over_one_megabyte_is_skipped_and_reading_continues() {
 fn shutdown_kills_a_plugin_that_ignores_it() {
     let rig = Rig::new();
     rig.install("p", &["reply", "ignore-shutdown"], &[]);
-    let mut h = rig.start();
+    // A grace well past the bound below, so a set_enabled that waits it out fails;
+    // the bound leaves room for a slow CI machine.
+    let timings = Timings {
+        grace: Duration::from_secs(1),
+        ..FAST
+    };
+    let mut h = rig.start_with(timings);
     wait_status(&h, "p", Status::Running, 2 * SEC);
     let (pid, _) = rig.spawns("p")[0];
     let t = Instant::now();
     h.set_enabled("p", false).unwrap();
     let took = t.elapsed();
     assert!(
-        took < Duration::from_millis(10),
+        took < Duration::from_millis(250),
         "set_enabled blocked: {took:?}"
     );
     wait_for(
         "the plugin to die",
-        FAST.grace + Duration::from_millis(500),
+        timings.grace + Duration::from_millis(500),
         || !alive(pid),
     );
     let died = t.elapsed();
     assert!(
-        died >= FAST.grace - Duration::from_millis(20),
+        died >= timings.grace - Duration::from_millis(20),
         "killed before the grace period: {died:?}"
     );
     wait_status(&h, "p", Status::Off, SEC);

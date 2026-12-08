@@ -33,6 +33,11 @@ pub struct ArtRow<'a> {
     pub dim: bool,
 }
 
+/// Where a row's "…" button ends on the right: left of the duration.
+pub fn more_right(row: Rect) -> f32 {
+    row.right() - ART_ROW_PADDING.x - TIME_W
+}
+
 /// Paints `r` into `row`. Art loads in the background: the placeholder shows until then.
 pub fn paint(ui: &Ui, row: Rect, hovered: bool, r: &ArtRow, art: &mut ArtLoader) {
     let p = ui.painter();

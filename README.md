@@ -13,15 +13,16 @@ Nothing added.
   never silently converted.
 - **Library:** parallel scan, instant start from a saved index, albums grouped across
   CD1/CD2 folders and compilations, covers from the files or the folder.
-- **Interface:** Home with recently added albums, Albums, Artists, search, album pages, a
-  floating now-playing bar with a live spectrum, a full-window Now Playing view, and a
-  capability table for your DAC.
+- **Interface:** a black, monochrome Fluent design on Mica (Windows 11) with album art as the
+  only colour: an icon title bar, a floating player pill, Home led by the playing album and
+  its live spectrum, an album grid, an artist wall, search with suggestions, Now Playing
+  with an Up next pane, and a capability table for your DAC. Animation follows Windows.
 - **Queue and playlists:** edit the upcoming tracks while playing (remove, play next, drag,
   clear, undo), and save or open playlists as standard `.m3u8` files.
 - **Windows media controls:** nil shows its track, cover and position in Windows' media
   session, so media keys, the volume flyout and apps that follow it can see and control it.
 - **Plugins:** separate programs that add features, each with the permissions you approve and
-  optionally its own tab. See [PLUGIN-API.md](PLUGIN-API.md) and the example in
+  optionally its own page. See [PLUGIN-API.md](PLUGIN-API.md) and the example in
   `examples/plugins/hello`.
 - **Portable:** settings, the library index and logs live in a `data` folder next to `nil.exe`.
 

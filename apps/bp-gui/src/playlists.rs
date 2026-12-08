@@ -217,6 +217,55 @@ pub fn delete(dir: &Path, name: &str) -> io::Result<()> {
     fs::remove_file(file_path(dir, name))
 }
 
+/// When playlist `name`'s file was last changed, if that can be read.
+pub fn modified(dir: &Path, name: &str) -> Option<std::time::SystemTime> {
+    fs::metadata(file_path(dir, name))
+        .and_then(|m| m.modified())
+        .ok()
+}
+
+/// A deleted playlist file as it was, for [`put_back`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Deleted {
+    bytes: Vec<u8>,
+    modified: Option<std::time::SystemTime>,
+}
+
+/// Deletes playlist `name` and hands back its file, so the delete can be undone.
+pub fn take(dir: &Path, name: &str) -> io::Result<Deleted> {
+    let path = file_path(dir, name);
+    let bytes = fs::read(&path)?;
+    let modified = fs::metadata(&path).and_then(|m| m.modified()).ok();
+    fs::remove_file(&path)?;
+    Ok(Deleted { bytes, modified })
+}
+
+/// Undo of [`take`]: writes the file back as it was, unless a playlist of that name
+/// was made since.
+pub fn put_back(dir: &Path, name: &str, deleted: &Deleted) -> io::Result<()> {
+    if exists(dir, name) {
+        return Err(io::Error::new(
+            ErrorKind::AlreadyExists,
+            format!(
+                "a playlist named {} exists now. Can't undo.",
+                sanitize(name)
+            ),
+        ));
+    }
+    fs::create_dir_all(dir)?;
+    let path = file_path(dir, name);
+    fs::write(&path, &deleted.bytes)?;
+    if let Some(t) = deleted.modified {
+        // The time it was edited is part of what Undo puts back; a failure here is not
+        // worth failing the undo for.
+        let _ = fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|f| f.set_modified(t));
+    }
+    Ok(())
+}
+
 /// What `add` did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AddResult {

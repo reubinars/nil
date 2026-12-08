@@ -22,9 +22,9 @@ pub enum Page {
 }
 
 impl Page {
-    /// Home, Albums or an artist: the pages that show a grid of albums.
+    /// Home or Albums: the pages that show a grid of albums.
     pub fn is_album_grid(&self) -> bool {
-        matches!(self, Page::Home | Page::Albums | Page::Artist(_))
+        matches!(self, Page::Home | Page::Albums)
     }
 }
 

@@ -1,9 +1,10 @@
-//! The bar: signal path, notices, errors, transport keys and seeking.
+//! The bar, the player pill: its controls, the signal path in the device list,
+//! notices, errors, transport keys and seeking.
 
 use super::*;
 
 #[test]
-fn bar_shows_signal_path_and_badge() {
+fn the_device_list_shows_the_badge_and_signal_path() {
     // DAC A without packed 24-bit: 24-bit audio is padded into 32-bit samples.
     let mut devices = demo_devices();
     let packed_24 = SampleEncoding::Int {
@@ -16,39 +17,32 @@ fn bar_shows_signal_path_and_badge() {
         .formats
         .retain(|(_, _, e)| *e != packed_24);
     let mut f = fixture_full(tracks(), devices, vec![PathBuf::from("/music")], None);
+    tab(&mut f, "Albums");
     f.harness.get_by_label_contains("DAC A · Idle");
     f.open_album("Kid A");
     f.double_click_track("Everything in Its Right Place");
     f.advance(0.4);
-    f.harness.get_by_label("Bit-perfect");
-    // The album header's chip and the bar's format line.
-    assert_eq!(f.harness.get_all_by_label("FLAC 24/192").count(), 2);
-    // The bar's lines; the tracklist row is a list item.
-    f.harness
-        .get_by_role_and_label(Role::Label, "Everything in Its Right Place");
-    f.harness.get_by_label("Radiohead · Kid A");
-    f.harness.get_by_label("0:00");
-    // The bar's total and the album header's length.
-    assert_eq!(f.harness.get_all_by_label("5:00").count(), 2);
-    // The full signal path is the badge's tooltip.
-    f.hover_long(Role::Label, "Bit-perfect");
-    f.harness
-        .get_by_label_contains("FLAC 24bit 192.0kHz ▸ DAC A 32bit ▸ Exclusive ▸ Bit-perfect");
+    // The pill keeps to the track: the badge and the path are in the device list.
+    assert!(f.harness.query_by_label("Bit-perfect").is_none());
+    for line in ["Everything in Its Right Place", "Radiohead", "0:00", "5:00"] {
+        assert!(in_pill(&f, line), "{line}");
+    }
     f.harness.get_by_role_and_label(Role::Button, "Pause");
     f.harness.get_by_role_and_label(Role::Button, "Previous");
     f.harness.get_by_role_and_label(Role::Button, "Next");
-    f.harness.get_by_label("Seek").click();
-    f.harness.run();
-    let Some(PlayerCommand::Seek { position }) = f.last_sent() else {
-        panic!("clicking the seek line seeks");
-    };
-    let mid = position.as_secs_f64();
-    assert!((140.0..160.0).contains(&mid), "{mid}");
 
     f.player
         .inject(PlayerEvent::Engine(bp_engine::Event::Underrun { total: 3 }));
     f.harness.run();
-    f.harness.get_by_label_contains("underruns: 3");
+    assert!(f.harness.query_by_label_contains("underruns").is_none());
+    f.harness
+        .get_by_role_and_label(Role::Button, "DAC A")
+        .click();
+    f.harness.run();
+    f.harness.get_by_label("Bit-perfect");
+    f.harness
+        .get_by_label("FLAC 24bit 192.0kHz ▸ DAC A 32bit ▸ Exclusive ▸ Bit-perfect");
+    f.harness.get_by_label("underruns: 3");
 }
 
 #[test]
@@ -202,14 +196,15 @@ fn long_title_does_not_widen_bar() {
     f.open_album("Album");
     f.double_click_track(&title);
     f.advance(0.4);
-    let bar = f.harness.get_by_role_and_label(Role::Group, "Now playing");
-    assert_eq!(bar.rect().width(), 1280.0);
+    let bar = pill(&f);
+    assert!(bar.width() < 1280.0, "{bar:?}");
     let line = f
         .harness
         .get_by(|n| n.role() == Role::Label && n.value().is_some_and(|l| l.starts_with("AAAA")));
     let text = line.accesskit_node().value().unwrap();
     assert!(text.ends_with('…'), "{text}");
-    assert!(line.rect().right() <= 1280.0);
+    let elapsed = f.harness.get_by_label("0:00").rect();
+    assert!(line.rect().right() < elapsed.left());
 }
 
 #[test]
@@ -316,4 +311,113 @@ fn keyboard_seek_clamps_to_track_length_without_engine_duration() {
         panic!("seek sent");
     };
     assert!(position <= Duration::from_secs(5), "{position:?}");
+}
+
+#[test]
+fn the_pill_floats_centred_above_the_window_foot() {
+    let mut f = library();
+    f.open_album("Kind of Blue");
+    f.double_click_track("So What");
+    f.advance(0.4);
+    let bar = pill(&f);
+    assert_eq!(bar.bottom(), 780.0, "{bar:?}");
+    assert!((bar.center().x - 640.0).abs() < 1.0, "{bar:?}");
+    // At the narrowest window it still fits, with its times hidden.
+    f.harness.set_size(egui::vec2(640.0, 480.0));
+    f.harness.run();
+    let bar = pill(&f);
+    assert!(bar.left() >= 16.0 && bar.right() <= 624.0, "{bar:?}");
+    for button in ["Previous", "Pause", "Next", "DAC A"] {
+        let r = f.harness.get_by_role_and_label(Role::Button, button).rect();
+        assert!(bar.contains_rect(r), "{button} at {r:?}");
+    }
+    assert!(!in_pill(&f, "0:00"));
+}
+
+#[test]
+fn the_pill_plays_pauses_skips_and_seeks() {
+    let mut f = library();
+    f.open_album("Kind of Blue");
+    f.double_click_track("So What");
+    f.advance(0.4);
+    let clicked = |f: &mut Fixture, label: &str| {
+        f.harness.get_by_role_and_label(Role::Button, label).click();
+        f.harness.run();
+        f.last_sent()
+    };
+    assert_eq!(clicked(&mut f, "Pause"), Some(PlayerCommand::Pause));
+    f.harness.run();
+    assert_eq!(clicked(&mut f, "Play"), Some(PlayerCommand::Resume));
+    assert_eq!(clicked(&mut f, "Next"), Some(PlayerCommand::Next));
+    assert_eq!(clicked(&mut f, "Previous"), Some(PlayerCommand::Previous));
+
+    // Halfway along the 5:00 line.
+    let seek = f.harness.get_by_role_and_label(Role::Slider, "Seek").rect();
+    pointer(&mut f, seek.center(), Some(true));
+    pointer(&mut f, seek.center(), Some(false));
+    let Some(PlayerCommand::Seek { position }) = f.last_sent() else {
+        panic!("{:?}", f.last_sent());
+    };
+    assert!(position.abs_diff(Duration::from_secs(150)) < Duration::from_secs(2));
+}
+
+#[test]
+fn the_pill_opens_now_playing_and_the_device_list() {
+    let mut f = library();
+    f.open_album("Kind of Blue");
+    f.double_click_track("So What");
+    f.advance(0.4);
+    f.harness
+        .get_by_role_and_label(Role::Button, "DAC A")
+        .click();
+    f.harness.run();
+    let list = f
+        .harness
+        .get_by_role_and_label(Role::Button, "Device capabilities…")
+        .rect();
+    assert!(
+        list.bottom() <= pill(&f).top(),
+        "the list opens above the pill"
+    );
+    f.harness.key_press(egui::Key::Escape);
+    f.harness.run();
+
+    f.harness
+        .get_by_role_and_label(Role::Button, "Open now playing")
+        .click();
+    f.harness.run();
+    assert!(f.harness.state().now_playing_open());
+}
+
+#[test]
+fn every_pill_control_takes_focus_from_the_keyboard() {
+    let mut f = library();
+    f.open_album("Kind of Blue");
+    f.double_click_track("So What");
+    f.advance(0.4);
+    for (role, label) in [
+        (Role::Button, "Open now playing"),
+        (Role::Slider, "Seek"),
+        (Role::Button, "Previous"),
+        (Role::Button, "Pause"),
+        (Role::Button, "Next"),
+        (Role::Button, "DAC A"),
+    ] {
+        f.harness.get_by_role_and_label(role, label).focus();
+        f.harness.run();
+        assert!(
+            f.harness.get_by_role_and_label(role, label).is_focused(),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn toasts_sit_above_the_pill() {
+    let mut f = library();
+    f.open_album("Test Tones");
+    f.double_click_track("Tone 256");
+    f.advance(0.4);
+    let toast = f.harness.get_by_label_contains("Skipped: Tone 256").rect();
+    assert!(toast.bottom() <= pill(&f).top(), "{toast:?}");
 }

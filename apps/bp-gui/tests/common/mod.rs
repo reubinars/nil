@@ -203,7 +203,7 @@ impl Fixture {
             .get_all_by_role(Role::Menu)
             .last()
             .expect("a menu is open");
-        menu.get_all_by_role(Role::Button)
+        menu.get_all_by_role(Role::MenuItem)
             .filter_map(|n| n.accesskit_node().label())
             .collect()
     }
@@ -216,7 +216,7 @@ impl Fixture {
             .last()
             .expect("a menu is open");
         !menu
-            .get_by_role_and_label(Role::Button, label)
+            .get_by_role_and_label(Role::MenuItem, label)
             .accesskit_node()
             .is_disabled()
     }
@@ -227,7 +227,7 @@ impl Fixture {
             .get_all_by_role(Role::Menu)
             .last()
             .expect("a menu is open")
-            .get_by_role_and_label(Role::Button, label)
+            .get_by_role_and_label(Role::MenuItem, label)
             .click();
         self.harness.run();
     }
@@ -289,6 +289,16 @@ pub fn fixture_sized(tracks: Vec<ScannedTrack>, size: egui::Vec2, tofu: bool) ->
     )
 }
 
+/// Every test harness starts here (a test checks), so none paints egui_kittest's mouse
+/// arrow into its frames and so into snapshots. Frames are rendered only with the
+/// `snapshots` feature, which is also the only build that has the switch.
+pub fn harness<State>() -> egui_kittest::HarnessBuilder<State> {
+    let builder = Harness::builder(); // HARNESS_HELPER
+    #[cfg(feature = "snapshots")]
+    let builder = builder.with_render_cursor(false);
+    builder
+}
+
 pub fn build(
     tracks: Vec<ScannedTrack>,
     devices: Vec<MockDevice>,
@@ -298,7 +308,9 @@ pub fn build(
     size: egui::Vec2,
     tofu: bool,
 ) -> Fixture {
-    build_with_plugin(tracks, devices, folders, picked, prefs, size, tofu, None)
+    build_with_plugin(
+        tracks, devices, folders, picked, prefs, size, tofu, None, None,
+    )
 }
 
 /// The home every test window reports: a fixed path, so Settings snapshots do not
@@ -366,6 +378,23 @@ pub fn fixture_with_plugin_sized(args: &[&str], size: egui::Vec2) -> Fixture {
         size,
         false,
         Some(args),
+        None,
+    )
+}
+
+/// [`fixture_sized`] whose frames are 1/60 s apart, as on screen, rather than the
+/// harness's 1/4 s: for motion that ends within a few of the coarser frames.
+pub fn fixture_at_60_fps(tracks: Vec<ScannedTrack>, size: egui::Vec2) -> Fixture {
+    build_with_plugin(
+        tracks,
+        demo_devices(),
+        vec![PathBuf::from("/music")],
+        None,
+        None,
+        size,
+        false,
+        None,
+        Some(1.0 / 60.0),
     )
 }
 
@@ -379,6 +408,7 @@ fn build_with_plugin(
     size: egui::Vec2,
     tofu: bool,
     plugin_args: Option<&[&str]>,
+    step_dt: Option<f32>,
 ) -> Fixture {
     use bp_gui::plugins::host::{PluginHost, Timings};
 
@@ -409,9 +439,12 @@ fn build_with_plugin(
         media: Some(MediaSession::new(update_tx, button_rx)),
     };
     // Art results arrive from worker threads and each asks for a repaint.
-    let mut builder = Harness::builder().with_size(size).with_max_steps(64);
+    let mut builder = harness().with_size(size).with_max_steps(64);
     if tofu {
         builder = builder.allow_missing_glyphs();
+    }
+    if let Some(dt) = step_dt {
+        builder = builder.with_step_dt(dt);
     }
     let harness = builder.build_eframe(move |cc| {
         let mut deps = deps;
@@ -436,6 +469,15 @@ fn build_with_plugin(
         media_updates,
         media_buttons,
     }
+}
+
+/// nil-dj 0.3.0's panel in state `name`, as its own code builds it: see
+/// `tests/fixtures/nil-dj/README.md`.
+pub fn nil_dj(name: &str) -> serde_json::Value {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/nil-dj")
+        .join(format!("{name}.json"));
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
 pub fn fixture(folders: Vec<PathBuf>, picked: Option<PathBuf>) -> Fixture {
@@ -617,9 +659,28 @@ pub fn engine_fixture() -> EngineFixture {
         home: test_home(),
         media: None,
     };
-    let harness = Harness::builder()
+    let harness = harness()
         .with_size(egui::vec2(1280.0, 800.0))
         .with_max_steps(64)
         .build_eframe(move |cc| BpApp::new(&cc.egui_ctx, deps));
     EngineFixture { harness, log, dir }
+}
+
+/// Panics if the last frame painted egui's "Unaligned" marker, which debug builds
+/// draw where a Ui's edge falls between pixels (everything after it is off the
+/// pixel grid too). Snapshots run it before comparing, so the marker can't be
+/// baselined.
+pub fn assert_on_pixel_grid(harness: &Harness<'_, BpApp>) {
+    fn marker(shape: &egui::Shape) -> bool {
+        match shape {
+            egui::Shape::Text(t) => t.galley.text() == "Unaligned",
+            egui::Shape::Vec(shapes) => shapes.iter().any(marker),
+            _ => false,
+        }
+    }
+    let painted = harness.output().shapes.iter().any(|c| marker(&c.shape));
+    assert!(
+        !painted,
+        "a Ui edge is off the pixel grid: egui painted its \"Unaligned\" marker"
+    );
 }

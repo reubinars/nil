@@ -1,10 +1,12 @@
 //! Multi-row selection shared by every track list (album, playlist, search, queue).
 
-use crate::backend::AlbumId;
+use crate::backend::{AlbumId, ArtistId};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ListId {
     Album(AlbumId),
+    /// An artist page's All tracks.
+    Artist(ArtistId),
     Playlist(String),
     SearchTracks(String),
     Queue,

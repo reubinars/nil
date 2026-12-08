@@ -22,10 +22,12 @@ impl Model {
         }
         let device_ready = self.ready_row_menus();
         Some(SearchData {
+            size_class: self.size_class,
             results: self.search.as_ref()?,
             selection: &self.selection,
             playlists: self.menu_playlists(),
             device_ready,
+            tab: self.search_tab,
         })
     }
 
@@ -38,6 +40,7 @@ impl Model {
                 self.menu(Origin::AlbumTile(id), vec![0], action);
             }
             SearchAction::Row(action) => self.row_action(Origin::Search, action),
+            SearchAction::Tab(tab) => self.search_tab = tab,
         }
     }
 }

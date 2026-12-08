@@ -3,10 +3,16 @@
 pub mod album_page;
 pub mod albums;
 pub mod art_row;
+pub mod artist_page;
 pub mod artists;
 pub mod bar;
 pub mod context_menu;
+pub mod cover_flight;
 pub mod device_list;
+pub mod dialog;
+pub mod file_info;
+pub mod home;
+pub mod icons;
 pub mod name_dialog;
 pub mod now_playing;
 pub mod panel;
@@ -14,6 +20,8 @@ pub mod playlists;
 pub mod search;
 pub mod settings;
 pub mod spectrum;
+pub mod suggestions;
+pub mod toast;
 pub mod top_bar;
 pub mod track_list;
 pub mod window_controls;
@@ -26,14 +34,15 @@ use egui::{
     Align2, Color32, CornerRadius, FontId, Galley, Painter, Pos2, Rect, Response, Role, Sense, Ui,
     Vec2, WidgetInfo,
 };
+use egui::{pos2, vec2};
 
 use crate::art::ArtState;
 use crate::fmt::initials;
 use crate::theme::PAGE_COUNT_GAP;
 use crate::theme::SWITCH_LABEL_GAP;
 use crate::theme::{
-    ART_PLACEHOLDER, PAGE_COUNT_SIZE, PAGE_TITLE_SIZE, SHADOW, SHADOW_GROWS, SHADOW_OFFSET,
-    SWITCH_LABEL_SIZE, TEXT, TEXT_2, UNTINTED,
+    ART_PLACEHOLDER, PAGE_COUNT_SIZE, SHADOW, SHADOW_GROWS, SHADOW_OFFSET, SWITCH_LABEL_SIZE, TEXT,
+    TEXT_2, UNTINTED,
 };
 use egui::epaint::CornerRadiusF32;
 
@@ -96,7 +105,10 @@ pub(crate) fn heading(ui: &mut Ui, title: &str, count: Option<&str>) {
     let title_g = truncated(
         ui,
         title,
-        FontId::new(PAGE_TITLE_SIZE, crate::theme::bold()),
+        FontId::new(
+            crate::theme::title_size(ui.ctx().content_rect().width()),
+            crate::theme::bold(),
+        ),
         crate::theme::TEXT,
         (width - count_w).max(0.0),
     );
@@ -195,6 +207,80 @@ pub(crate) fn shadow(p: &Painter, rect: Rect, radius: impl Into<CornerRadius>) {
     }
 }
 
+/// Up to four covers' `states` in `rect` with `radius` outer corners, laid out by
+/// [`mosaic_cells`] on `ground`: the line between the cells and its colour. A cover
+/// with no art shows `name`'s initials.
+pub(crate) fn paint_mosaic_cells(
+    p: &Painter,
+    rect: Rect,
+    states: &[ArtState],
+    name: &str,
+    radius: u8,
+    ground: (f32, Color32),
+) {
+    let (gap, fill) = ground;
+    p.rect_filled(rect, CornerRadius::same(radius), fill);
+    for (cell, state) in mosaic_cells(rect, states.len(), gap)
+        .into_iter()
+        .zip(states)
+    {
+        paint_art_rounded(p, cell, state, name, cell_corners(cell, rect, radius));
+    }
+}
+
+/// Where a mosaic of `n` covers puts each in `rect`: one fills it; two sit side by
+/// side; of three the first takes the left half and the others stack at the right;
+/// four make a grid. Cells are `gap` apart.
+fn mosaic_cells(rect: Rect, n: usize, gap: f32) -> Vec<Rect> {
+    let half_w = (rect.width() - gap) / 2.0;
+    let half_h = (rect.height() - gap) / 2.0;
+    let left = Rect::from_min_size(rect.min, vec2(half_w, rect.height()));
+    let right = Rect::from_min_max(pos2(rect.right() - half_w, rect.top()), rect.max);
+    let top = |r: Rect| Rect::from_min_size(r.min, vec2(r.width(), half_h));
+    let bottom = |r: Rect| Rect::from_min_max(pos2(r.left(), r.bottom() - half_h), r.max);
+    match n {
+        0 | 1 => vec![rect],
+        2 => vec![left, right],
+        3 => vec![left, top(right), bottom(right)],
+        _ => vec![top(left), top(right), bottom(left), bottom(right)],
+    }
+}
+
+/// The corners of `cell` that are corners of `rect` take `radius`; the rest are square.
+fn cell_corners(cell: Rect, rect: Rect, radius: u8) -> CornerRadius {
+    let left = cell.left() <= rect.left();
+    let right = cell.right() >= rect.right();
+    let top = cell.top() <= rect.top();
+    let bottom = cell.bottom() >= rect.bottom();
+    let round = |yes: bool| if yes { radius } else { 0 };
+    CornerRadius {
+        nw: round(left && top),
+        ne: round(right && top),
+        sw: round(left && bottom),
+        se: round(right && bottom),
+    }
+}
+
+/// The part of a texture `texture` big that fills an area `area` big with no bars: the
+/// shorter side fills it and the longer one is cut evenly at both ends.
+pub(crate) fn cover_uv(texture: Vec2, area: Vec2) -> Rect {
+    let (w, h) = (texture.x.max(1.0), texture.y.max(1.0));
+    let (rw, rh) = (area.x.max(1.0), area.y.max(1.0));
+    if w / h > rw / rh {
+        let u = (rw / rh) * h / w;
+        Rect::from_min_max(
+            Pos2::new(UV_MIDDLE - u / 2.0, 0.0),
+            Pos2::new(UV_MIDDLE + u / 2.0, UV_END),
+        )
+    } else {
+        let v = (rh / rw) * w / h;
+        Rect::from_min_max(
+            Pos2::new(0.0, UV_MIDDLE - v / 2.0),
+            Pos2::new(UV_END, UV_MIDDLE + v / 2.0),
+        )
+    }
+}
+
 /// Album art cropped to fill `rect` with rounded corners, or a grey tile with the
 /// album's initials.
 pub(crate) fn paint_art_rounded(
@@ -207,23 +293,7 @@ pub(crate) fn paint_art_rounded(
     let corner = radius.into();
     match state {
         ArtState::Ready(tex) => {
-            let s = tex.size_vec2();
-            // Cover-crop: the shorter side fills the rect.
-            let (w, h) = (s.x.max(1.0), s.y.max(1.0));
-            let (rw, rh) = (rect.width().max(1.0), rect.height().max(1.0));
-            let uv = if w / h > rw / rh {
-                let u = (rw / rh) * h / w;
-                Rect::from_min_max(
-                    Pos2::new(UV_MIDDLE - u / 2.0, 0.0),
-                    Pos2::new(UV_MIDDLE + u / 2.0, UV_END),
-                )
-            } else {
-                let v = (rh / rw) * w / h;
-                Rect::from_min_max(
-                    Pos2::new(0.0, UV_MIDDLE - v / 2.0),
-                    Pos2::new(UV_END, UV_MIDDLE + v / 2.0),
-                )
-            };
+            let uv = cover_uv(tex.size_vec2(), rect.size());
             p.add(
                 egui::epaint::RectShape::filled(rect, corner, UNTINTED).with_texture(tex.id(), uv),
             );
@@ -238,5 +308,44 @@ pub(crate) fn paint_art_rounded(
                 TEXT_2,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect() -> Rect {
+        Rect::from_min_size(Pos2::ZERO, vec2(101.0, 101.0))
+    }
+
+    #[test]
+    fn a_mosaic_of_three_puts_the_first_cover_on_the_left_half() {
+        let cells = mosaic_cells(rect(), 3, 1.0);
+        assert_eq!(
+            cells,
+            [
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(50.0, 101.0)),
+                Rect::from_min_max(pos2(51.0, 0.0), pos2(101.0, 50.0)),
+                Rect::from_min_max(pos2(51.0, 51.0), pos2(101.0, 101.0)),
+            ]
+        );
+    }
+
+    #[test]
+    fn only_the_mosaics_outer_corners_are_round() {
+        let cells = mosaic_cells(rect(), 4, 1.0);
+        let corners: Vec<CornerRadius> =
+            cells.iter().map(|&c| cell_corners(c, rect(), 8)).collect();
+        let round = |nw, ne, sw, se| CornerRadius { nw, ne, sw, se };
+        assert_eq!(
+            corners,
+            [
+                round(8, 0, 0, 0),
+                round(0, 8, 0, 0),
+                round(0, 0, 8, 0),
+                round(0, 0, 0, 8),
+            ]
+        );
     }
 }

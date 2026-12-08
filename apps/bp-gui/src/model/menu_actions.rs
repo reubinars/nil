@@ -2,7 +2,7 @@
 //! Play next, Add to queue, Add to playlist, Remove from playlist or queue, drag to reorder
 //! and Go to.
 
-use crate::backend::{AlbumId, PlayerCommand, QueueItem};
+use crate::backend::{AlbumId, ArtistId, PlayerCommand, QueueItem};
 use crate::catalog::path_key;
 use crate::state::nav::Page;
 use crate::state::selection::ListId;
@@ -18,6 +18,8 @@ use super::{Dialog, Effect, Model, NameAsk, album_items, unlisted_path_item};
 pub enum Origin {
     /// The open album page's tracks; rows are track indices.
     Album(AlbumId),
+    /// The open artist page's All tracks; rows index them.
+    Artist(ArtistId),
     /// The search page's tracks; rows index the results' tracks.
     Search,
     /// An album tile: the menu acts on the whole album.
@@ -44,6 +46,7 @@ impl Model {
             }
             RowAction::Activate(row) => match origin {
                 Origin::Album(_) => self.play_page_from(row),
+                Origin::Artist(_) => self.play_artist_from(row),
                 Origin::Search => self.play_search_track(row),
                 Origin::Queue => self.play_queue_from(row),
                 Origin::Playlist(name) => self.play_playlist_from(&name, row),
@@ -96,6 +99,15 @@ impl Model {
                     });
                 }
             }
+            MenuAction::FileInfo => match self.target(&origin, &rows) {
+                MenuTarget::Album(id) => self.album_file_info(id),
+                MenuTarget::Tracks(paths) => {
+                    if let (Some(path), Some(&row)) = (paths.first(), rows.first()) {
+                        let length = self.listed_length(&origin, row);
+                        self.track_file_info(path, length);
+                    }
+                }
+            },
             MenuAction::Remove => match &origin {
                 Origin::Playlist(name) => self.remove_rows(name, &rows),
                 Origin::Queue => self.edit_queue(QueueEdit::Remove(rows)),
@@ -112,7 +124,7 @@ impl Model {
     }
 
     /// `origin`'s list and its row ids in display order; `None` for an album tile.
-    fn list(&self, origin: &Origin) -> Option<(ListId, Vec<usize>)> {
+    fn list(&mut self, origin: &Origin) -> Option<(ListId, Vec<usize>)> {
         let (list, n) = match origin {
             Origin::Album(id) => (
                 ListId::Album(*id),
@@ -121,6 +133,7 @@ impl Model {
                     .filter(|(a, _)| a.id == *id)
                     .map_or(0, |(_, tracks)| tracks.len()),
             ),
+            Origin::Artist(id) => (ListId::Artist(*id), self.artist_tracks(*id).len()),
             Origin::Search => {
                 let r = self.search.as_ref()?;
                 (ListId::SearchTracks(r.query.clone()), r.tracks.len())
@@ -135,7 +148,7 @@ impl Model {
                 };
                 return Some((ListId::Playlist(name.clone()), shown));
             }
-            Origin::Queue => (ListId::Queue, self.now_playing.queue().len()),
+            Origin::Queue => return Some((ListId::Queue, self.up_next_groups().rows().collect())),
             Origin::AlbumTile(_) => return None,
         };
         Some((list, (0..n).collect()))
@@ -153,6 +166,13 @@ impl Model {
                     .collect(),
                 _ => Vec::new(),
             },
+            Origin::Artist(id) => {
+                let tracks = self.artist_tracks(*id);
+                rows.iter()
+                    .filter_map(|&r| tracks.get(r))
+                    .map(|(t, _)| t.path.clone())
+                    .collect()
+            }
             Origin::Search => match &self.search {
                 Some(r) => rows
                     .iter()
@@ -161,7 +181,7 @@ impl Model {
                     .collect(),
                 None => Vec::new(),
             },
-            // File indices; hidden rows are never chosen, but their paths are in `file`.
+            // Row indices, which are file indices.
             Origin::Playlist(name) => match &self.playlist {
                 Some(p) if p.name == *name => match &p.loaded {
                     Ok(l) => rows
@@ -207,9 +227,28 @@ impl Model {
         self.item_entries(items)
     }
 
+    /// The queue items for `rows` of `origin`, leaving out playlist rows whose file is not
+    /// found.
     fn items_of(&mut self, origin: &Origin, rows: &[usize]) -> Vec<QueueItem> {
-        let target = self.target(origin, rows);
+        let rows = self.playable(origin, rows);
+        let target = self.target(origin, &rows);
         self.target_items(&target)
+    }
+
+    /// `rows` of `origin` but for the open playlist's rows whose file is not found.
+    fn playable(&self, origin: &Origin, rows: &[usize]) -> Vec<usize> {
+        let loaded = match (origin, &self.playlist) {
+            (Origin::Playlist(name), Some(p)) if p.name == *name => p.loaded.as_ref().ok(),
+            _ => None,
+        };
+        match loaded {
+            Some(l) => rows
+                .iter()
+                .copied()
+                .filter(|&i| l.rows.get(i).is_some_and(|r| !r.missing))
+                .collect(),
+            None => rows.to_vec(),
+        }
     }
 
     /// Play: one album or search track plays its album from it; several tracks play
@@ -218,6 +257,7 @@ impl Model {
         match (origin, rows) {
             (Origin::Album(_), [row]) => self.play_page_from(*row),
             (Origin::Search, [row]) => self.play_search_track(*row),
+            (Origin::Artist(_), [row]) => self.play_artist_from(*row),
             (Origin::AlbumTile(id), _) => {
                 if let Some(album) = self.library.album(*id) {
                     let tracks = self.library.tracks(*id);
@@ -234,7 +274,7 @@ impl Model {
                     self.play_playlist_from(name, first);
                 }
             }
-            (Origin::Album(_) | Origin::Search, _) => {
+            (Origin::Album(_) | Origin::Artist(_) | Origin::Search, _) => {
                 let items = self.items_of(origin, rows);
                 if !items.is_empty() {
                     self.playing_album = None;
@@ -252,7 +292,7 @@ impl Model {
         }
     }
 
-    /// Plays the open playlist's shown rows from file row `row`, as Play from a
+    /// Plays the open playlist's rows from row `row`, as Play from a
     /// double-click does.
     fn play_playlist_from(&mut self, name: &str, row: usize) {
         let Some(Ok(l)) = self
@@ -263,11 +303,12 @@ impl Model {
         else {
             return;
         };
-        let Some(k) = l.shown.iter().position(|&s| s == row) else {
+        // A row whose file is not found does not play.
+        if l.rows.get(row).is_none_or(|r| r.missing) {
             return;
-        };
+        }
         let rows = l.rows.clone();
-        self.play_playlist_rows(name, &rows, k);
+        self.play_playlist_rows(name, &rows, row);
     }
 
     /// Plays the open album page from track index `row`.
@@ -327,6 +368,8 @@ impl Model {
         };
         if let Some(album) = album {
             self.open(Page::Artist(album.artist_id));
+            // Going to an artist from Now Playing leaves it.
+            self.close_now_playing();
         }
     }
 }

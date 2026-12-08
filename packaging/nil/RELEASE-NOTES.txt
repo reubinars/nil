@@ -1,6 +1,38 @@
 nil release notes
 =================
 
+0.5.0
+-----
+
+A new look
+- nil is redrawn in the Windows 11 (Fluent) style: black and monochrome,
+  with album art as the only colour. On Windows 11 the window sits on Mica.
+  Pages resize smoothly as the window grows or shrinks.
+- The title bar holds the whole layout: Back, the pages (Home, Albums,
+  Artists, Playlists and a page for each plugin that has one), Search,
+  Settings and the window buttons.
+- What's playing floats as a pill at the bottom. Click its cover or title for
+  Now Playing; the DAC button on its right picks the output device and shows
+  whether the track reaches the DAC bit-perfect.
+- Home leads with the playing album and its spectrum, with Recently added
+  below.
+- Albums fill the window as a grid and open to a new album page. Artists are
+  a wall of covers, each opening to an artist page. Albums and artists have a
+  Shuffle button.
+- Search suggests artists, albums and tracks as you type; Enter opens every
+  result, split into tabs.
+- Now Playing is on black. The queue lives in an Up next pane that slides
+  out beside it.
+- Playlists are a grid of covers. A playlist's page looks like an album's,
+  with Play, Shuffle and a "..." menu.
+- Settings has a side list: Audio, Library, Plugins and About.
+- Plugin pages are redrawn; nil-dj's opens on its prompt, and saving its
+  playlist starts with the playlist's name filled in.
+- One style for menus (with submenus), one for dialogs, and one notice with
+  Undo.
+- Right-click a track for File info: its tags, format and file.
+- Animation follows the Windows setting; Settings > About can turn it off.
+
 0.4.0
 -----
 

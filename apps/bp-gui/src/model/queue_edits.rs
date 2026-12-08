@@ -30,7 +30,7 @@ impl Model {
                     }
                     self.notify(text, offers_undo);
                 }
-                Effect::HideNotice => self.notice = None,
+                Effect::HideNotice => self.end_undo_toast(),
                 Effect::DropUndo => self.drop_undo(),
                 Effect::DropQueueUndo => self.drop_queue_undo(),
                 Effect::RowsMoved { select: None } => self.clear_queue_selection(),

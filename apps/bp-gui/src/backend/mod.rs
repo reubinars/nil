@@ -79,6 +79,11 @@ pub trait LibrarySource: Send + Sync {
     fn scan_status(&self) -> ScanStatus;
     /// Files the last scan couldn't read, with the reason; natural sort by path.
     fn unreadable(&self) -> Vec<(PathBuf, String)>;
+    /// The size in bytes the last finished scan saw for the file at `path`; `None` if
+    /// the library doesn't know it.
+    fn file_size(&self, _path: &Path) -> Option<u64> {
+        None
+    }
     /// Bumped by every finished scan, including ones the UI didn't start: a change
     /// means the index may have changed.
     fn revision(&self) -> u64 {

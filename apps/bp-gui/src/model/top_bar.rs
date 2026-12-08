@@ -1,10 +1,10 @@
 //! The top bar: its Data from the history and the plugin panels, and what its
-//! buttons, tabs and search field do.
+//! Back button, page icons, search field and Settings do.
 
 use crate::state::nav::{Page, Tab};
 use crate::views::top_bar::{TopBarAction, TopBarData};
 
-use super::{Effect, Model};
+use super::Model;
 
 impl Model {
     /// The top bar's Data.
@@ -16,13 +16,10 @@ impl Model {
                 .keys()
                 .map(|id| (id.clone(), self.plugin_label(id)))
                 .collect(),
-            can_back: self.nav.can_back(),
-            can_forward: self.nav.can_forward(),
+            show_back: *self.nav.current() != Page::Home && self.nav.can_back(),
             settings_open: *self.nav.current() == Page::Settings,
-            query: match self.nav.current() {
-                Page::Search(query) => query.clone(),
-                _ => String::new(),
-            },
+            query: self.search_text(),
+            size_class: self.size_class,
         }
     }
 
@@ -30,7 +27,6 @@ impl Model {
     pub(super) fn top_bar_action(&mut self, action: TopBarAction) {
         match action {
             TopBarAction::Back => self.back(),
-            TopBarAction::Forward => self.forward(),
             TopBarAction::Tab(tab) => self.open(match tab {
                 Tab::Home => Page::Home,
                 Tab::Albums => Page::Albums,
@@ -38,10 +34,10 @@ impl Model {
                 Tab::Playlists => Page::Playlists,
                 Tab::Plugin(id) => Page::Plugin(id),
             }),
-            TopBarAction::QueryChanged(query) => {
-                self.nav.search(query.trim(), self.facts.page_scroll);
-                self.effects.push(Effect::RestoreScroll(self.nav.scroll()));
-            }
+            TopBarAction::QueryChanged(query) => self.search_typed(query),
+            TopBarAction::SearchFocused => self.search_focused(),
+            TopBarAction::SuggestionsClosed => self.close_suggestions(),
+            TopBarAction::Suggestion(i) => self.pick_suggestion(i),
             TopBarAction::Settings => self.open(Page::Settings),
         }
     }
@@ -49,26 +45,11 @@ impl Model {
 
 #[cfg(test)]
 mod tests {
-    use crate::model::test_support::{setup, setup_with};
-    use crate::model::{AppAction, Effect};
+    use crate::model::AppAction;
+    use crate::model::test_support::setup;
     use crate::plugins::panel::Panel;
     use crate::state::nav::{Page, Tab};
     use crate::views::top_bar::TopBarAction;
-
-    #[test]
-    fn a_query_typed_in_the_top_bar_opens_its_search_and_clearing_it_goes_back() {
-        let mut s = setup_with(&["One"]);
-        s.act(AppAction::Open(Page::Albums));
-        let effects = s.act(AppAction::TopBar(TopBarAction::QueryChanged(
-            " One ".into(),
-        )));
-        assert_eq!(*s.model.nav().current(), Page::Search("One".into()));
-        assert_eq!(effects, [Effect::RestoreScroll(0.0)]);
-        assert_eq!(s.model.top_bar_data().query, "One");
-        s.act(AppAction::TopBar(TopBarAction::QueryChanged(String::new())));
-        assert_eq!(*s.model.nav().current(), Page::Albums);
-        assert_eq!(s.model.top_bar_data().query, "");
-    }
 
     #[test]
     fn the_top_bars_tabs_and_gear_open_their_pages() {
@@ -77,13 +58,22 @@ mod tests {
         assert_eq!(*s.model.nav().current(), Page::Playlists);
         let data = s.model.top_bar_data();
         assert_eq!(data.tab, Some(Tab::Playlists));
-        assert!(data.can_back && !data.can_forward && !data.settings_open);
+        assert!(!data.settings_open);
         s.act(AppAction::TopBar(TopBarAction::Settings));
         assert!(s.model.top_bar_data().settings_open);
         s.act(AppAction::TopBar(TopBarAction::Back));
         assert_eq!(*s.model.nav().current(), Page::Playlists);
-        s.act(AppAction::TopBar(TopBarAction::Forward));
-        assert_eq!(*s.model.nav().current(), Page::Settings);
+    }
+
+    #[test]
+    fn back_shows_only_off_home_with_a_page_to_go_back_to() {
+        let mut s = setup();
+        assert!(!s.model.top_bar_data().show_back);
+        s.act(AppAction::TopBar(TopBarAction::Tab(Tab::Albums)));
+        assert!(s.model.top_bar_data().show_back);
+        s.act(AppAction::TopBar(TopBarAction::Tab(Tab::Home)));
+        assert!(s.model.nav().can_back());
+        assert!(!s.model.top_bar_data().show_back);
     }
 
     #[test]
